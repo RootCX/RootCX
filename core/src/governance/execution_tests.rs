@@ -534,11 +534,9 @@ async fn admission_rejects_missing_identity_cycles_and_lost_child_invoke_rights(
 
 #[tokio::test]
 async fn app_deletion_requires_bound_confirmation_and_live_delegated_rights() {
-    use crate::extensions::RuntimeExtension;
     use crate::tools::{delete_app::DeleteAppTool, Tool};
     use serde_json::json;
     let fixture = Fixture::new().await;
-    crate::extensions::agents::AgentExtension.bootstrap(&fixture.pool).await.unwrap();
     crate::builder::bootstrap(&fixture.pool).await.unwrap();
     for principal in 0..4 { fixture.permissions(principal, &["*".into()]).await; }
     let provider = fixture.install_collection_app().await;

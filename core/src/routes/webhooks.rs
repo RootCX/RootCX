@@ -52,3 +52,26 @@ pub async fn list_webhooks(
 
     Ok(Json(json!(result)))
 }
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RotateUrl {
+    expected_prefix: String,
+}
+
+pub async fn rotate_webhook_url(
+    identity: Identity,
+    State(rt): State<SharedRuntime>,
+    Path((app_id, id)): Path<(String, Uuid)>,
+    Json(body): Json<RotateUrl>,
+) -> Result<impl axum::response::IntoResponse, ApiError> {
+    validate_app_id(&app_id)?;
+    let db = rt.pool();
+    crate::governance::authority::require_perm(db, identity.user_id, "admin:secrets.manage").await?;
+    crate::governance::authority::require_perm(db, identity.user_id, "admin:apps.deploy").await?;
+    let token = webhooks::rotate_url(db, &app_id, id, &body.expected_prefix).await?
+        .ok_or_else(|| ApiError::Conflict("webhook changed or missing; refresh the list".into()))?;
+    tracing::info!(%app_id, webhook_id = %id, actor = %identity.user_id, "webhook URL rotated");
+    Ok(([(axum::http::header::CACHE_CONTROL, "no-store")],
+        Json(json!({ "url": format!("/api/v1/hooks/{token}") }))))
+}

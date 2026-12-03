@@ -325,7 +325,7 @@ pub use introspection::{execute_query, list_schemas, list_tables};
 pub use crons::{create_cron, delete_cron, list_all_crons, list_cron_runs, list_crons, trigger_cron, update_cron};
 pub use workers::{all_worker_statuses, rpc_proxy, start_worker, stop_worker, worker_status};
 pub use icon::get_icon;
-pub use webhooks::list_webhooks;
+pub use webhooks::{list_webhooks, rotate_webhook_url};
 
 #[cfg(test)]
 mod tests {

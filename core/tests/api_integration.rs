@@ -3834,6 +3834,30 @@ async fn webhook_manifest_sync_and_orphan_deletion() {
 }
 
 #[tokio::test]
+async fn webhook_legacy_url_survives_reinstall_and_can_be_rotated_once() {
+    let rt = TestRuntime::boot().await;
+    let manifest = json!({"appId": "oldhook", "name": "Old hook", "version": "1.0.0",
+        "webhooks": [{"name": "inbox", "method": "receive"}]});
+    rt.install_manifest(&manifest).await;
+    let id: uuid::Uuid = sqlx::query_scalar(
+        "UPDATE rootcx_system.webhooks SET token='legacy-test-credential', prefix=NULL, token_hash=NULL
+         WHERE app_id='oldhook' RETURNING id"
+    ).fetch_one(rt.pool()).await.unwrap();
+    let secret = || rootcx_core::webhooks::get_signing_secret(rt.pool(), rt.runtime.secret_manager(), id);
+    let initial = secret().await.unwrap();
+    assert!(initial.is_some());
+    rt.install_manifest(&manifest).await;
+    let (_, list) = rt.get_json("/api/v1/apps/oldhook/webhooks").await;
+    let path = format!("/api/v1/apps/oldhook/webhooks/{id}/rotate-url");
+    assert_eq!(list[0]["prefix"], "legacy-test-");
+    assert!(rootcx_core::webhooks::lookup_token(rt.pool(), "legacy-test-credential").await.unwrap().is_some());
+    assert_eq!(rt.post_json(&path, &json!({"expectedPrefix": list[0]["prefix"]})).await.0, 200);
+    assert!(rootcx_core::webhooks::lookup_token(rt.pool(), "legacy-test-credential").await.unwrap().is_none());
+    assert!(secret().await.unwrap() == initial, "reinstall and URL rotation preserve the signing key");
+    rt.shutdown().await;
+}
+
+#[tokio::test]
 async fn webhook_ingress_invalid_token_returns_404() {
     let rt = TestRuntime::boot().await;
 
@@ -3858,16 +3882,39 @@ async fn webhook_ingress_routes_to_app_worker() {
     });
     rt.install_manifest(&manifest).await;
 
-    // Token is no longer exposed via the list endpoint; query DB directly
-    let (token,): (String,) = sqlx::query_as(
-        "SELECT token FROM rootcx_system.webhooks WHERE app_id = 'whroute' AND name = 'external'"
-    ).fetch_one(rt.pool()).await.unwrap();
+    let (_, hooks) = rt.get_json("/api/v1/apps/whroute/webhooks").await;
+    let hook = &hooks[0];
+    let path = format!("/api/v1/apps/whroute/webhooks/{}/rotate-url", hook["id"].as_str().unwrap());
+    let precondition = json!({"expectedPrefix": hook["prefix"]});
+    assert_eq!(rt.post_unauthed(&path, &precondition).await.0, 401);
+    let viewer = rt.create_user("viewer@example.test").await;
+    assert_eq!(rt.request_as(reqwest::Method::POST, &path, &viewer, Some(&precondition)).await.0, 403);
+    let (a, b) = tokio::join!(rt.post_json(&path, &precondition), rt.post_json(&path, &precondition));
+    let (rotated, stale) = if a.0 == 200 { (a, b) } else { (b, a) };
+    assert_eq!(rotated.0, 200);
+    assert_eq!(stale.0, 409);
+    let url = rotated.1["url"].as_str().unwrap();
+    let wrong_app = path.replace("/whroute/", "/other/");
+    let (_, current) = rt.get_json("/api/v1/apps/whroute/webhooks").await;
+    let current_prefix = json!({"expectedPrefix": current[0]["prefix"]});
+    assert!(current[0]["url"].as_str().unwrap().ends_with("..."));
+    assert_eq!(rt.post_json(&wrong_app, &current_prefix).await.0, 409);
 
+    rt.install_manifest(&manifest).await;
+    let (_, installed) = rt.get_json("/api/v1/apps/whroute/webhooks").await;
+    assert_eq!(installed[0]["prefix"], current[0]["prefix"]);
     // Call the webhook ingress -- worker is not running so it should fail with 500 (no worker),
     // but NOT 404 (proving the token resolved correctly)
-    let (s, _) = rt.post_unauthed(&format!("/api/v1/hooks/{token}"), &json!({"deal_id": "123"})).await;
+    let (s, _) = rt.post_unauthed(url, &json!({"deal_id": "123"})).await;
     assert_ne!(s, 404, "valid token must not return 404");
 
+    let (status, next) = rt.post_json(&path, &current_prefix).await;
+    assert_eq!(status, 200);
+    assert_eq!(rt.post_unauthed(url, &json!({})).await.0, 404);
+    let mut empty = manifest;
+    empty["webhooks"] = json!([]);
+    rt.install_manifest(&empty).await;
+    assert_eq!(rt.post_unauthed(next["url"].as_str().unwrap(), &json!({})).await.0, 404);
     rt.shutdown().await;
 }
 

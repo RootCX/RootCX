@@ -15,12 +15,6 @@ fn token_prefix(raw: &str) -> String {
     raw.chars().take(PREFIX_LEN).collect()
 }
 
-pub struct WebhookCredentials {
-    pub id: Uuid,
-    pub token: String,
-    pub signing_secret: String,
-}
-
 pub async fn bootstrap(pool: &PgPool) -> Result<(), RuntimeError> {
     sqlx::query(r#"
         CREATE TABLE IF NOT EXISTS rootcx_system.webhooks (
@@ -69,58 +63,58 @@ pub async fn sync_webhooks(
     webhooks: &[rootcx_types::WebhookDefinition],
     created_by: Option<Uuid>,
     secrets: &crate::secrets::SecretManager,
-) -> Result<Vec<WebhookCredentials>, RuntimeError> {
+) -> Result<(), RuntimeError> {
     let names: Vec<&str> = webhooks.iter().map(|w| w.name()).collect();
-
+    let mut tx = pool.begin().await.map_err(err)?;
     sqlx::query(
-        "DELETE FROM rootcx_system.webhooks WHERE app_id = $1 AND name != ALL($2)"
-    )
-    .bind(app_id)
-    .bind(&names)
-    .execute(pool)
-    .await
-    .map_err(err)?;
+        "WITH removed AS (
+            DELETE FROM rootcx_system.webhooks WHERE app_id = $1 AND name != ALL($2) RETURNING id
+         ) DELETE FROM rootcx_system.secrets WHERE app_id IN (SELECT 'webhook:' || id::text FROM removed)"
+    ).bind(app_id).bind(&names).execute(&mut *tx).await.map_err(err)?;
 
-    let mut credentials = Vec::new();
-
+    let mut grants = Vec::new();
     for wh in webhooks {
         let token = secure_tokens::generate();
-        let signing_secret = secure_tokens::generate();
-        let prefix = token_prefix(&token);
-        let token_hash = secure_tokens::hash(&token).to_vec();
+        // Keep credentials for the same destination and principal. A change to either
+        // is a new binding: an existing sender must not inherit the new authority.
+        let id: Option<Uuid> = sqlx::query_scalar(
+            "INSERT INTO rootcx_system.webhooks AS w (app_id, name, method, token, prefix, token_hash, created_by)
+             VALUES ($1, $2, $3, gen_random_uuid()::text, $4, $5, $6)
+             ON CONFLICT (app_id, name) DO UPDATE SET method = EXCLUDED.method,
+               token = EXCLUDED.token, prefix = EXCLUDED.prefix, token_hash = EXCLUDED.token_hash,
+               created_by = COALESCE(EXCLUDED.created_by, w.created_by)
+             WHERE w.method IS DISTINCT FROM EXCLUDED.method
+                OR w.created_by IS DISTINCT FROM COALESCE(EXCLUDED.created_by, w.created_by)
+             RETURNING id"
+        ).bind(app_id).bind(wh.name()).bind(wh.method()).bind(token_prefix(&token))
+         .bind(secure_tokens::hash(&token).to_vec()).bind(created_by)
+         .fetch_optional(&mut *tx).await.map_err(err)?;
 
-        let (id,): (Uuid,) = sqlx::query_as(r#"
-            INSERT INTO rootcx_system.webhooks (app_id, name, method, token, prefix, token_hash, created_by)
-            VALUES ($1, $2, $3, $4, $5, $6, $7)
-            ON CONFLICT (app_id, name) DO UPDATE SET method = EXCLUDED.method, prefix = EXCLUDED.prefix, token_hash = EXCLUDED.token_hash, token = EXCLUDED.token, created_by = COALESCE(EXCLUDED.created_by, rootcx_system.webhooks.created_by)
-            RETURNING id
-        "#)
-        .bind(app_id)
-        .bind(wh.name())
-        .bind(wh.method())
-        .bind(&token) // kept for backwards compat during migration window
-        .bind(&prefix)
-        .bind(&token_hash)
-        .bind(created_by)
-        .fetch_one(pool)
-        .await
-        .map_err(err)?;
-
-        // Store signing_secret encrypted via SecretManager
-        let scope = format!("webhook:{id}");
-        secrets.set(pool, &scope, "signing_secret", &signing_secret)
-            .await
-            .map_err(|e| RuntimeError::Secret(e.to_string()))?;
-
-        if let Some(owner) = created_by {
-            let agent_uid = crate::extensions::agents::agent_user_id(app_id);
+        if let Some(id) = id {
+            secrets.set(&mut *tx, &format!("webhook:{id}"), "signing_secret", &secure_tokens::generate()).await?;
+            grants.push(id);
+        }
+    }
+    tx.commit().await.map_err(err)?;
+    if let Some(owner) = created_by {
+        let agent_uid = crate::extensions::agents::agent_user_id(app_id);
+        for id in grants {
             let _ = crate::governance::delegation::create(pool, owner, agent_uid, "webhook", Some(id)).await;
         }
-
-        credentials.push(WebhookCredentials { id, token, signing_secret });
     }
+    Ok(())
+}
 
-    Ok(credentials)
+pub async fn rotate_url(pool: &PgPool, app_id: &str, id: Uuid, expected_prefix: &str) -> Result<Option<String>, RuntimeError> {
+    let token = secure_tokens::generate();
+    // The compatibility column is NOT NULL and unique. A non-secret placeholder
+    // also discards plaintext on older rows as soon as the operator rotates them.
+    let changed = sqlx::query(
+        "UPDATE rootcx_system.webhooks SET token = id::text, prefix = $4, token_hash = $5
+         WHERE app_id = $1 AND id = $2 AND COALESCE(prefix, left(token, 12)) = $3"
+    ).bind(app_id).bind(id).bind(expected_prefix).bind(token_prefix(&token))
+     .bind(secure_tokens::hash(&token).to_vec()).execute(pool).await.map_err(err)?;
+    Ok((changed.rows_affected() == 1).then_some(token))
 }
 
 pub async fn list_webhooks(pool: &PgPool, app_id: &str) -> Result<Vec<WebhookRow>, RuntimeError> {
