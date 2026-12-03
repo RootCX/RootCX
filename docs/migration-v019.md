@@ -183,17 +183,20 @@ Must return nothing (ignore `node_modules/`).
 
 ### Webhook list (`GET /api/v1/apps/{id}/webhooks`)
 
-The response no longer includes the full `token`. It returns `prefix` (first 8
-chars) for display/identification only. The full token is shown once at creation
-and never retrievable again.
+The list returns a display prefix and a masked path. To provision a sender,
+read the row for its app, then POST to
+`/api/v1/apps/{appId}/webhooks/{id}/rotate-url` with
+`{"expectedPrefix":"<prefix from the list>"}`. This requires both
+`admin:secrets.manage` and `admin:apps.deploy`. The no-store response contains
+the new relative ingress path in `url`. Combine it with this tenant's HTTPS
+origin and save it directly in the sender's secret configuration. Treat the
+entire path as a bearer credential. A stale prefix yields HTTP 409. If the
+response is lost, read the current prefix and explicitly rotate again.
 
-```diff
-- { "name": "stripe", "token": "a1b2c3d4e5f6...full64chars" }
-+ { "name": "stripe", "prefix": "a1b2c3d4" }
-```
-
-If your UI copies the webhook URL for users, it must now store the token at
-creation time or prompt the user to regenerate.
+Rotation invalidates the previous URL immediately and preserves the signing
+secret. Republishing the same binding preserves both. Changing its handler or
+owning principal creates a new binding, and removing it disables the URL.
+The app's own provider signature verification is independent of URL rotation.
 
 ### New: Service accounts API
 

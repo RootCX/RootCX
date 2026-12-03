@@ -70,7 +70,7 @@ impl SecretManager {
         String::from_utf8(plaintext).map_err(secret_err)
     }
 
-    pub async fn set(&self, pool: &PgPool, app_id: &str, key_name: &str, plaintext: &str) -> Result<(), RuntimeError> {
+    pub async fn set<'e>(&self, db: impl sqlx::PgExecutor<'e>, app_id: &str, key_name: &str, plaintext: &str) -> Result<(), RuntimeError> {
         let (nonce, ciphertext) = self.encrypt(plaintext)?;
         sqlx::query(
             "INSERT INTO rootcx_system.secrets (app_id, key_name, nonce, ciphertext) VALUES ($1, $2, $3, $4)
@@ -80,7 +80,7 @@ impl SecretManager {
         .bind(key_name)
         .bind(&nonce)
         .bind(&ciphertext)
-        .execute(pool)
+        .execute(db)
         .await
         .map_err(secret_err)?;
         info!(app_id, key_name, "secret stored");
