@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { confined, collect } from './workspace.mjs';
+import { indexPreview } from './preview-inventory.mjs';
 import { spawnSandbox } from './sandbox-process.mjs';
 export { spawnSandbox } from './sandbox-process.mjs';
 const installedLocks = new Map();
@@ -100,7 +101,28 @@ export async function build(root, appId, signal, onCheck = () => {}) {
   } catch (error) { if (error.code !== 'ENOENT') throw error; }
   if (pkg.scripts?.test) await check('test', () => isolated(root, ['npm', 'test', '--', '--run'], { signal }));
   else if (Object.keys(await collect(root)).some(path => /(?:^|\/)backend\/.*\.test\.ts$/.test(path))) await check('test', () => isolated(root, ['bun', 'test', 'backend'], { signal }));
-  await check('build', () => isolated(root, ['node', 'node_modules/vite/bin/vite.js', 'build', '--base', `/apps/${appId}/`], { signal }));
+  return check('build', () => frontendArtifact(root, appId, signal));
+}
+
+export async function rebuildFrontend(root, appId, signal) {
+  await installDependencies(root, '', signal);
+  return frontendArtifact(root, appId, signal);
+}
+
+async function frontendArtifact(root, appId, signal) {
+  const vite = ['node', 'node_modules/vite/bin/vite.js', 'build'];
+  await isolated(root, [...vite, '--base', `/apps/${appId}/`], { signal });
+  if (process.env.ROOTCX_BUILDER_ROOT_PREVIEW === 'true') {
+    const dist = join(root, 'dist');
+    const preview = join(dist, 'root-preview');
+    if (!(await lstat(dist)).isDirectory()) throw Error('Invalid frontend output');
+    if (await lstat(preview).catch(error => { if (error.code !== 'ENOENT') throw error; }))
+      throw Error('Reserved frontend output root-preview');
+    await isolated(root, [...vite, '--base', '/', '--outDir', 'dist/root-preview'], { signal });
+    if (!(await lstat(dist)).isDirectory() || !(await lstat(preview)).isDirectory())
+      throw Error('Invalid preview output');
+    await indexPreview(preview, dist);
+  }
   // Archive traversal rejects links rather than dereferencing arbitrary files.
   const paths = [];
   async function walk(prefix) {

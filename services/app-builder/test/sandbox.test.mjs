@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, writeFile, rm, cp, mkdir } from 'node:fs/promises';
+import { mkdtemp, writeFile, readFile, rm, cp, mkdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { isolated, build } from '../sandbox.mjs';
+import { isolated, build, rebuildFrontend } from '../sandbox.mjs';
 
 test('build sandbox cannot read runner secrets, sibling applications or the network', { skip: process.platform !== 'linux' }, async t => {
   const root = await mkdtemp(join(tmpdir(), 'sandbox-test-'));
@@ -40,4 +40,25 @@ test('publication checks report only operations actually run and never turn fail
   assert.ok(await build(root, 'fixture', AbortSignal.timeout(90000), fact => facts.push(fact)));
   assert.deepEqual(facts.filter(fact => fact.action === 'test').map(fact => fact.status), ['running', 'completed']);
   assert.deepEqual(facts.filter(fact => fact.action === 'build').map(fact => fact.status), ['running', 'completed']);
+});
+
+test('the installed frontend is rebuilt from the same sources for both mounts when enabled', { skip: process.platform !== 'linux' || process.env.ROOTCX_SANDBOX_NETWORK_TESTS !== 'true', timeout: 120000 }, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'preview-build-'));
+  const previous = process.env.ROOTCX_BUILDER_ROOT_PREVIEW;
+  t.after(async () => {
+    if (previous === undefined) delete process.env.ROOTCX_BUILDER_ROOT_PREVIEW;
+    else process.env.ROOTCX_BUILDER_ROOT_PREVIEW = previous;
+    for (const dir of [root, root + '.sandbox']) await rm(dir, { recursive: true, force: true });
+  });
+  await cp(new URL('./fixture/', import.meta.url), root, { recursive: true });
+  await mkdir(join(root, 'public'));
+  await writeFile(join(root, 'public/logo.txt'), 'Logo');
+  process.env.ROOTCX_BUILDER_ROOT_PREVIEW = 'true';
+  await rebuildFrontend(root, 'fixture', AbortSignal.timeout(90000));
+  const dist = join(root, 'dist');
+  assert.match(await readFile(join(dist, 'index.html'), 'utf8'), /\/apps\/fixture\/assets\//);
+  assert.match(await readFile(join(dist, 'root-preview/index.html'), 'utf8'), /src="\/assets\//);
+  const inventory = JSON.parse(await readFile(join(dist, 'root-preview/assets.json')));
+  assert.equal(inventory.files['/logo.txt'].shared, true);
+  assert.equal(await readFile(join(dist, 'logo.txt'), 'utf8'), 'Logo');
 });
