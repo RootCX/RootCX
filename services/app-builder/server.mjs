@@ -59,7 +59,7 @@ export function createBuilder(config, coding = code) {
       }
       await replace(root, input.files);
       if (rebuild) {
-        const frontend = await rebuildFrontend(root, appId, controller.signal);
+        const frontend = await rebuildFrontend(root, appId, controller.signal, input.installedSiteUrl);
         return respond(200, { frontend });
       }
       if (streaming) {

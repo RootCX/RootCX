@@ -54,10 +54,15 @@ test('the installed frontend is rebuilt from the same sources for both mounts wh
   await mkdir(join(root, 'public'));
   await writeFile(join(root, 'public/logo.txt'), 'Logo');
   process.env.ROOTCX_BUILDER_ROOT_PREVIEW = 'true';
-  await rebuildFrontend(root, 'fixture', AbortSignal.timeout(90000));
+  const installedUrl = 'https://tenant.example/apps/fixture/public';
+  const page = join(root, 'index.html');
+  await writeFile(page, (await readFile(page, 'utf8')).replace('</head>', '<meta name="site" content="%VITE_SITE_URL%"></head>'));
+  await rebuildFrontend(root, 'fixture', AbortSignal.timeout(90000), installedUrl);
   const dist = join(root, 'dist');
   assert.match(await readFile(join(dist, 'index.html'), 'utf8'), /\/apps\/fixture\/assets\//);
   assert.match(await readFile(join(dist, 'root-preview/index.html'), 'utf8'), /src="\/assets\//);
+  assert.ok((await readFile(join(dist, 'index.html'), 'utf8')).includes(installedUrl));
+  assert.ok(!(await readFile(join(dist, 'root-preview/index.html'), 'utf8')).includes(installedUrl));
   const inventory = JSON.parse(await readFile(join(dist, 'root-preview/assets.json')));
   assert.equal(inventory.files['/logo.txt'].shared, true);
   assert.equal(await readFile(join(dist, 'logo.txt'), 'utf8'), 'Logo');
