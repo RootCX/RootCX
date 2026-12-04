@@ -18,6 +18,7 @@ pub(super) fn enabled() -> bool {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Target {
     installation_id: Uuid,
+    installed_site_url: Option<String>,
 }
 
 async fn revision(rt: &SharedRuntime, app: &str, install: Uuid) -> Result<String, ApiError> {
@@ -26,7 +27,11 @@ async fn revision(rt: &SharedRuntime, app: &str, install: Uuid) -> Result<String
         .ok_or_else(|| ApiError::Conflict("installed source revision unavailable".into()))
 }
 
-async fn rebuild(app: &str, sources: files::Files) -> Result<Vec<u8>, ApiError> {
+async fn rebuild(
+    app: &str,
+    sources: &files::Files,
+    installed_site_url: Option<&str>,
+) -> Result<Vec<u8>, ApiError> {
     let runner = pipeline::Runner::configured()?;
     let client = pipeline::http_client(Duration::from_secs(900))?;
     let mut res = client
@@ -35,7 +40,7 @@ async fn rebuild(app: &str, sources: files::Files) -> Result<Vec<u8>, ApiError> 
             runner.url.trim_end_matches('/')
         ))
         .bearer_auth(runner.token)
-        .json(&json!({"appId": app, "files": sources}))
+        .json(&json!({"appId": app, "files": sources, "installedSiteUrl": installed_site_url}))
         .send()
         .await
         .map_err(|_| ApiError::Unavailable("builder unavailable".into()))?;
@@ -66,6 +71,8 @@ async fn rebuild(app: &str, sources: files::Files) -> Result<Vec<u8>, ApiError> 
 
 // Reproducing the mounted build proves the sources correspond to the actual
 // installed frontend, including first imports which have no deployed_commit.
+const MOUNT_MISMATCH: &str = "mounted frontend differs from source build";
+
 fn stage(app: &str, current: &FsPath, temp: &FsPath, archive: &[u8]) -> Result<(), ApiError> {
     let mut mounted_index = false;
     for (path, content) in release::archive_entries(archive)? {
@@ -74,9 +81,8 @@ fn stage(app: &str, current: &FsPath, temp: &FsPath, archive: &[u8]) -> Result<(
             std::fs::create_dir_all(target.parent().unwrap()).map_err(files::io)?;
             std::fs::write(target, content).map_err(files::io)?;
         } else {
-            let stored = std::fs::read(current.join(&path)).map_err(|_| {
-                ApiError::Conflict("mounted frontend differs from source build".into())
-            })?;
+            let stored = std::fs::read(current.join(&path))
+                .map_err(|_| ApiError::Conflict(MOUNT_MISMATCH.into()))?;
             let equal = if path == FsPath::new("index.html") {
                 mounted_index = true;
                 crate::platform_frontend::without_legacy(stored, app)
@@ -85,9 +91,7 @@ fn stage(app: &str, current: &FsPath, temp: &FsPath, archive: &[u8]) -> Result<(
                 stored == content
             };
             if !equal {
-                return Err(ApiError::Conflict(
-                    "mounted frontend differs from source build".into(),
-                ));
+                return Err(ApiError::Conflict(MOUNT_MISMATCH.into()));
             }
         }
     }
@@ -107,6 +111,20 @@ pub(super) async fn prepare(
         return Err(ApiError::NotFound("root preview is disabled".into()));
     }
     authorize(&rt, &identity, &app).await?;
+    if let Some(value) = &target.installed_site_url {
+        let valid = value.len() <= 2048
+            && url::Url::parse(value).is_ok_and(|url| {
+                url.scheme() == "https"
+                    && url.has_host()
+                    && url.username().is_empty()
+                    && url.password().is_none()
+                    && url.query().is_none()
+                    && url.fragment().is_none()
+            });
+        if !valid {
+            return Err(ApiError::BadRequest("invalid public build URL".into()));
+        }
+    }
     let commit = revision(&rt, &app, target.installation_id).await?;
     let mounted = rt.data_dir().join("frontends").join(&app);
     let current = tokio::fs::canonicalize(&mounted).await.map_err(files::io)?;
@@ -124,31 +142,46 @@ pub(super) async fn prepare(
         return Err(ApiError::Unavailable("preview build in progress".into()));
     }
     let sources = files::snapshot(&rt.data_dir().join("sources").join(&app), &commit).await?;
-    let archive = rebuild(&app, sources).await?;
-    let _lifecycle = crate::governance::cross_app::lock_app_lifecycle(rt.pool(), &app).await?;
-    authorize(&rt, &identity, &app).await?;
-    if commit != revision(&rt, &app, target.installation_id).await?
-        || current != tokio::fs::canonicalize(&mounted).await.map_err(files::io)?
-    {
-        return Err(ApiError::Conflict(
-            "application changed during preview build".into(),
-        ));
-    }
-    let staging = tempfile::Builder::new()
-        .prefix(".preview-")
-        .tempdir_in(current.parent().unwrap())
-        .map_err(files::io)?;
-    tokio::task::spawn_blocking(move || {
-        stage(&app, &current, staging.path(), &archive)?;
-        if dest.exists() {
+    let mut installed_site_url = None;
+    loop {
+        let archive = rebuild(&app, &sources, installed_site_url).await?;
+        let _lifecycle = crate::governance::cross_app::lock_app_lifecycle(rt.pool(), &app).await?;
+        authorize(&rt, &identity, &app).await?;
+        if commit != revision(&rt, &app, target.installation_id).await?
+            || current != tokio::fs::canonicalize(&mounted).await.map_err(files::io)?
+        {
             return Err(ApiError::Conflict(
-                "root preview path already exists".into(),
+                "application changed during preview build".into(),
             ));
         }
-        std::fs::rename(staging.path(), dest).map_err(files::io)
-    })
-    .await
-    .map_err(|e| ApiError::Internal(e.to_string()))??;
+        let staging = tempfile::Builder::new()
+            .prefix(".preview-")
+            .tempdir_in(current.parent().unwrap())
+            .map_err(files::io)?;
+        let (app, current, dest) = (app.clone(), current.clone(), dest.clone());
+        let result = tokio::task::spawn_blocking(move || {
+            stage(&app, &current, staging.path(), &archive)?;
+            if dest.exists() {
+                return Err(ApiError::Conflict(
+                    "root preview path already exists".into(),
+                ));
+            }
+            std::fs::rename(staging.path(), dest).map_err(files::io)
+        })
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+        // Older imports may have embedded their published address at build time.
+        // The alternate recipe is accepted only by the same full artifact comparison.
+        if installed_site_url.is_none()
+            && target.installed_site_url.is_some()
+            && matches!(&result, Err(ApiError::Conflict(message)) if message == MOUNT_MISMATCH)
+        {
+            installed_site_url = target.installed_site_url.as_deref();
+            continue;
+        }
+        result?;
+        break;
+    }
     Ok(Json(json!({"ready": true})))
 }
 

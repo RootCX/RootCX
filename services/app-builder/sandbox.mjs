@@ -104,14 +104,19 @@ export async function build(root, appId, signal, onCheck = () => {}) {
   return check('build', () => frontendArtifact(root, appId, signal));
 }
 
-export async function rebuildFrontend(root, appId, signal) {
+export async function rebuildFrontend(root, appId, signal, installedSiteUrl) {
+  if (installedSiteUrl != null) {
+    const url = new URL(installedSiteUrl);
+    if (typeof installedSiteUrl !== 'string' || installedSiteUrl.length > 2048 || url.protocol !== 'https:' || url.username || url.password || url.search || url.hash) throw Error('Invalid public build URL');
+  }
   await installDependencies(root, '', signal);
-  return frontendArtifact(root, appId, signal);
+  return frontendArtifact(root, appId, signal, installedSiteUrl);
 }
 
-async function frontendArtifact(root, appId, signal) {
+async function frontendArtifact(root, appId, signal, installedSiteUrl) {
   const vite = ['node', 'node_modules/vite/bin/vite.js', 'build'];
-  await isolated(root, [...vite, '--base', `/apps/${appId}/`], { signal });
+  const mountedVite = installedSiteUrl ? ['env', 'VITE_SITE_URL=' + installedSiteUrl, ...vite] : vite;
+  await isolated(root, [...mountedVite, '--base', `/apps/${appId}/`], { signal });
   if (process.env.ROOTCX_BUILDER_ROOT_PREVIEW === 'true') {
     const dist = join(root, 'dist');
     const preview = join(dist, 'root-preview');
