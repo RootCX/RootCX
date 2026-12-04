@@ -114,9 +114,11 @@ export async function rebuildFrontend(root, appId, signal, installedSiteUrl) {
 }
 
 async function frontendArtifact(root, appId, signal, installedSiteUrl) {
-  const vite = ['node', 'node_modules/vite/bin/vite.js', 'build'];
-  const mountedVite = installedSiteUrl ? ['env', 'VITE_SITE_URL=' + installedSiteUrl, ...vite] : vite;
-  await isolated(root, [...mountedVite, '--base', `/apps/${appId}/`], { signal });
+  // Both outputs use the application's original public build settings. Only
+  // Vite's mount point changes between the installed and root entrypoints.
+  const vite = [...(installedSiteUrl ? ['env', 'VITE_SITE_URL=' + installedSiteUrl] : []),
+    'node', 'node_modules/vite/bin/vite.js', 'build'];
+  await isolated(root, [...vite, '--base', `/apps/${appId}/`], { signal });
   if (process.env.ROOTCX_BUILDER_ROOT_PREVIEW === 'true') {
     const dist = join(root, 'dist');
     const preview = join(dist, 'root-preview');
