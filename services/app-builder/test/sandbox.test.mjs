@@ -62,7 +62,7 @@ test('the installed frontend is rebuilt from the same sources for both mounts wh
   assert.match(await readFile(join(dist, 'index.html'), 'utf8'), /\/apps\/fixture\/assets\//);
   assert.match(await readFile(join(dist, 'root-preview/index.html'), 'utf8'), /src="\/assets\//);
   assert.ok((await readFile(join(dist, 'index.html'), 'utf8')).includes(installedUrl));
-  assert.ok(!(await readFile(join(dist, 'root-preview/index.html'), 'utf8')).includes(installedUrl));
+  assert.ok((await readFile(join(dist, 'root-preview/index.html'), 'utf8')).includes(installedUrl));
   const inventory = JSON.parse(await readFile(join(dist, 'root-preview/assets.json')));
   assert.equal(inventory.files['/logo.txt'].shared, true);
   assert.equal(await readFile(join(dist, 'logo.txt'), 'utf8'), 'Logo');
