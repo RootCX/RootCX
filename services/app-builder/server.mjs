@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { replace } from './workspace.mjs';
 import { code } from './agent.mjs';
 import { closeEngine } from './opencode.mjs';
-import { isolated, forgetDependencies } from './sandbox.mjs';
+import { isolated, forgetDependencies, rebuildFrontend } from './sandbox.mjs';
 import { applyUpdate, fetchPlan } from './update.mjs';
 
 export function createBuilder(config, coding = code) {
@@ -23,7 +23,8 @@ export function createBuilder(config, coding = code) {
     const supplied = Buffer.from(req.headers.authorization ?? '');
     const expected = Buffer.from(`Bearer ${config.token}`);
     if (supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) return respond(401, { error: 'Unauthorized' });
-    if (req.url !== '/build' || req.method !== 'POST') return respond(404, { error: 'Not found' });
+    const rebuild = req.url === '/rebuild-frontend' && process.env.ROOTCX_BUILDER_ROOT_PREVIEW === 'true';
+    if ((!rebuild && req.url !== '/build') || req.method !== 'POST') return respond(404, { error: 'Not found' });
     if (active >= config.concurrency) return respond(503, { error: 'Builder capacity reached' });
     active++;
     const controller = new AbortController();
@@ -44,7 +45,7 @@ export function createBuilder(config, coding = code) {
       for await (const chunk of req) { size += chunk.length; if (size > 96 * 1024 * 1024) throw new Error('Request too large'); chunks.push(chunk); }
       const input = JSON.parse(Buffer.concat(chunks).toString('utf8'));
       // Internal repairs include the original request plus Core's bounded diagnostic.
-      if (!/^[a-z][a-z0-9_]{0,49}$/.test(input.appId) || typeof input.prompt !== 'string' || !input.prompt.trim() || input.prompt.length > 48000) throw new Error('Invalid application change');
+      if (!/^[a-z][a-z0-9_]{0,49}$/.test(input.appId) || (!rebuild && (typeof input.prompt !== 'string' || !input.prompt.trim() || input.prompt.length > 48000))) throw new Error('Invalid application change');
       if (input.narrationPrompt != null && (typeof input.narrationPrompt !== 'string' || input.narrationPrompt.length > 2000)) throw new Error('Invalid narration request');
       if (input.runId != null && (typeof input.runId !== 'string' || input.runId.length > 100)) throw new Error('Invalid run');
       if (input.conversationId != null && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(input.conversationId)) throw new Error('Invalid conversation');
@@ -57,6 +58,10 @@ export function createBuilder(config, coding = code) {
         workspaces.set(appId, root);
       }
       await replace(root, input.files);
+      if (rebuild) {
+        const frontend = await rebuildFrontend(root, appId, controller.signal, input.installedSiteUrl);
+        return respond(200, { frontend });
+      }
       if (streaming) {
         res.writeHead(200, { 'content-type': 'application/x-ndjson', 'cache-control': 'no-store', 'x-accel-buffering': 'no' });
         emit({ type: 'progress', phase });

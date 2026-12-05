@@ -5,7 +5,9 @@ use std::{
     path::{Component, Path},
 };
 
-fn archive_entries(bytes: &[u8]) -> Result<Vec<(std::path::PathBuf, Vec<u8>)>, ApiError> {
+pub(super) fn archive_entries(
+    bytes: &[u8],
+) -> Result<Vec<(std::path::PathBuf, Vec<u8>)>, ApiError> {
     use std::io::Read;
     if bytes.len() > 50 * 1024 * 1024 {
         return Err(ApiError::BadRequest("artifact too large".into()));
@@ -111,8 +113,14 @@ pub async fn publish(
     // Immutable assets retain the old version's URLs for already-open browsers.
     // The next directory inherits missing old assets, but index.html is always new.
     let current = rt.data_dir().join("frontends").join(app);
+    let root_preview = super::preview::enabled();
+    let _lifecycle = if root_preview {
+        Some(crate::governance::cross_app::lock_app_lifecycle(rt.pool(), app).await?)
+    } else {
+        None
+    };
     if current.exists() {
-        retain_assets(&current, &staged)?;
+        retain_assets(&current, &staged, root_preview)?;
     }
     let parent = current.parent().unwrap();
     tokio::fs::create_dir_all(parent).await.map_err(files::io)?;
@@ -134,9 +142,12 @@ pub async fn publish(
     Ok(())
 }
 
-fn retain_assets(old: &Path, new: &Path) -> Result<(), ApiError> {
+fn retain_assets(old: &Path, new: &Path, omit_preview: bool) -> Result<(), ApiError> {
     for entry in std::fs::read_dir(old).map_err(files::io)? {
         let entry = entry.map_err(files::io)?;
+        if omit_preview && entry.file_name() == "root-preview" {
+            continue;
+        }
         let target = new.join(entry.file_name());
         let kind = entry.file_type().map_err(files::io)?;
         if kind.is_symlink() {
@@ -144,7 +155,7 @@ fn retain_assets(old: &Path, new: &Path) -> Result<(), ApiError> {
         }
         if kind.is_dir() {
             std::fs::create_dir_all(&target).map_err(files::io)?;
-            retain_assets(&entry.path(), &target)?;
+            retain_assets(&entry.path(), &target, false)?;
         } else if kind.is_file() && !target.exists() && entry.file_name() != "index.html" {
             std::fs::copy(entry.path(), target).map_err(files::io)?;
         }

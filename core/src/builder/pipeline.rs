@@ -10,8 +10,8 @@ use std::time::Duration;
 use uuid::Uuid;
 
 pub struct Runner {
-    url: String,
-    token: String,
+    pub(super) url: String,
+    pub(super) token: String,
 }
 
 pub(super) fn http_client(timeout: Duration) -> Result<reqwest::Client, ApiError> {
