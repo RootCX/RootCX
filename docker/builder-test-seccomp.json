@@ -9,6 +9,7 @@
         "access",
         "adjtimex",
         "alarm",
+        "arch_prctl",
         "bind",
         "brk",
         "cachestat",

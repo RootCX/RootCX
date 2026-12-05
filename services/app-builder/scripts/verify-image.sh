@@ -3,6 +3,7 @@ set -euo pipefail
 image=${1:?Usage: verify-image.sh BUILDER_IMAGE}
 # The outer process runs without capabilities; the worker creates its own user namespace.
 sandbox=(--cap-drop ALL --read-only --tmpfs /tmp:rw,mode=1777,size=1g
+  --tmpfs /work:rw,exec,nosuid,nodev,mode=1777,size=1g -e TMPDIR=/work
   --security-opt no-new-privileges --security-opt apparmor=rootcx-builder-ci
   --security-opt "seccomp=$PWD/docker/builder-test-seccomp.json" --security-opt systempaths=unconfined)
 # No source mount: exercise exactly the files shipped in the candidate image.
