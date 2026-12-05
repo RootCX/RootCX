@@ -4,6 +4,7 @@ on:
     paths:
       - 'services/app-builder/**'
       - 'docker-compose.builder.yml'
+      - 'docker/builder-test-seccomp.json'
       - '.github/workflows/builder-tests.yml'
   workflow_dispatch:
 permissions:
@@ -13,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [ubuntu-22.04, ubuntu-22.04-arm]
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
     steps:
@@ -33,4 +34,13 @@ jobs:
           tags: rootcx-app-builder:verify
           cache-from: type=gha,scope=builder-${{ matrix.runner }}
           cache-to: type=gha,scope=builder-${{ matrix.runner }},mode=max
+      - name: Load the nested user namespace profile on this disposable runner
+        run: |
+          sudo apparmor_parser -r <<'PROFILE'
+          abi <abi/4.0>,
+          include <tunables/global>
+          profile rootcx-builder-ci flags=(unconfined) {
+            userns,
+          }
+          PROFILE
       - run: bash services/app-builder/scripts/verify-image.sh rootcx-app-builder:verify
