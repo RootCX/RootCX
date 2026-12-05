@@ -50,8 +50,8 @@ pub(crate) async fn pool() -> PgPool {
                 .bootstrap(&pool)
                 .await
                 .expect("bootstrap RBAC");
-            // Agent bootstrap clears in-flight inbox runs. Complete it before any
-            // test starts, including channel tests that also use agent tables.
+            // Agent bootstrap clears stale running turns. Run it once before any
+            // concurrent test can open a live inbox on this shared database.
             crate::extensions::agents::AgentExtension
                 .bootstrap(&pool)
                 .await
