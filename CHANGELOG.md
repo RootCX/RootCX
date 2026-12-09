@@ -6,6 +6,19 @@ Core versions. The CLI and the SDK are versioned and released separately; see
 Releases marked **Breaking** need the matching guide in
 [docs/](docs/README.md#migration-guides) before you upgrade.
 
+## Unreleased
+
+- `admin:apps.install:{app}` and `admin:apps.deploy:{app}` authorize installing
+  and deploying one app; the unscoped keys still cover every app. Uninstalling
+  still requires the unscoped `admin:apps.install`.
+- `POST /api/v1/apps/{app}/deploy-keys` issues client credentials limited to
+  releasing that app. The CLI creates them with `rootcx apps deploy-key create`
+  and signs in with `ROOTCX_URL`, `ROOTCX_CLIENT_ID` and `ROOTCX_CLIENT_SECRET`,
+  so pipelines deploy without an interactive sign-in. See
+  [docs/deploy-keys.md](docs/deploy-keys.md).
+- The CLI no longer asks Core to restart the worker after a backend deploy,
+  which restarts it already; the extra call required platform admin.
+
 ## 0.33.2 - 2026-10-26
 
 0.33.0 and 0.33.1 were withdrawn; this release builds on 0.32.1.

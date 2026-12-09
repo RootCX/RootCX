@@ -583,6 +583,15 @@ pub(crate) fn validate_ident(value: &str, label: &str) -> Result<(), RuntimeErro
     )))
 }
 
+/// An app's id is its schema name; Core and extension schemas are not apps.
+pub(crate) fn validate_app_id(app_id: &str) -> Result<(), RuntimeError> {
+    validate_new_ident(app_id, "appId")?;
+    if RESERVED_SCHEMAS.contains(&app_id) || app_id.starts_with("pg_") {
+        return Err(RuntimeError::Invalid(format!("appId '{app_id}' is reserved")));
+    }
+    Ok(())
+}
+
 /// Schemas the Core or its extensions own; never an app's.
 pub(crate) const RESERVED_SCHEMAS: &[&str] = &["rootcx_system", "rootcx_ext", "pgmq", "cron", "public", "information_schema"];
 
@@ -716,11 +725,7 @@ fn validate_perm_key_schema(key: &str) -> Result<(), RuntimeError> {
 
 pub fn validate_manifest(manifest: &AppManifest) -> Result<(), RuntimeError> {
     refuse_unknown_keys(manifest)?;
-    validate_new_ident(&manifest.app_id, "appId")?;
-    // An app's id is its schema name; Core and extension schemas are not apps.
-    if RESERVED_SCHEMAS.contains(&manifest.app_id.as_str()) || manifest.app_id.starts_with("pg_") {
-        return Err(RuntimeError::Invalid(format!("appId '{}' is reserved", manifest.app_id)));
-    }
+    validate_app_id(&manifest.app_id)?;
     for entity in &manifest.data_contract {
         validate_new_ident(&entity.entity_name, "entity name")?;
         for field in &entity.fields {

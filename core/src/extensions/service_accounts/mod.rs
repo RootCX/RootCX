@@ -3,8 +3,11 @@
 //! no password / oidc). It is governed by the same RBAC, RLS, delegation, and
 //! worker isolation as every other principal. The only net-new surface is:
 //! lifecycle CRUD, credential storage (reusing `auth::secure_tokens`), the
-//! client-credentials token endpoint (RFC 6749 section 4.4), and act-as grants.
+//! client-credentials token endpoint (RFC 6749 section 4.4), act-as grants, and
+//! per-app deploy keys.
 //! See docs/service-accounts.md.
+
+mod deploy_keys;
 
 use std::sync::Arc;
 
@@ -95,6 +98,7 @@ impl RuntimeExtension for ServiceAccountExtension {
                 .route("/api/v1/service-accounts/{id}/transfer-ownership", post(transfer_ownership))
                 .route("/api/v1/service-accounts/{id}/act-as", post(grant_act_as).delete(revoke_act_as))
                 .route("/api/v1/auth/token", post(issue_token))
+                .route("/api/v1/apps/{app_id}/deploy-keys", post(deploy_keys::create))
                 .layer(axum::Extension(Arc::clone(&self.config))),
         )
     }
@@ -267,6 +271,38 @@ struct CreateCredential {
     expires_in_days: Option<i64>,
 }
 
+struct Credential {
+    id: Uuid,
+    key: String,
+    prefix: String,
+    expires_at: chrono::DateTime<chrono::Utc>,
+}
+
+async fn mint_credential(
+    db: impl sqlx::PgExecutor<'_>,
+    sa: Uuid,
+    name: &str,
+    expires_in_days: Option<i64>,
+) -> Result<Credential, ApiError> {
+    // rcs_ + 43 base64url chars (256 bits). Shown once. SHA-256 at rest.
+    let key = format!("rcs_{}", secure_tokens::generate());
+    let prefix = key_prefix(&key);
+    let days = expires_in_days.unwrap_or(DEFAULT_CREDENTIAL_TTL_DAYS).clamp(1, 365);
+    let expires_at = chrono::Utc::now() + chrono::Duration::days(days);
+    let id = sqlx::query_scalar(
+        "INSERT INTO rootcx_system.sa_credentials (sa_user_id, name, prefix, key_hash, expires_at) \
+         VALUES ($1, $2, $3, $4, $5) RETURNING id",
+    )
+    .bind(sa)
+    .bind(name)
+    .bind(&prefix)
+    .bind(secure_tokens::hash(&key).as_slice())
+    .bind(expires_at)
+    .fetch_one(db)
+    .await?;
+    Ok(Credential { id, key, prefix, expires_at })
+}
+
 async fn create_credential(
     identity: Identity,
     State(rt): State<SharedRuntime>,
@@ -275,33 +311,13 @@ async fn create_credential(
 ) -> Result<(StatusCode, Json<JsonValue>), ApiError> {
     let pool = routes::pool(&rt);
     require_perm(&pool, identity.user_id, MANAGE).await?;
-
     assert_is_service_account(&pool, id).await?;
-
-    // rcs_ + 43 base64url chars (256 bits). Shown once. SHA-256 at rest.
-    let full = format!("rcs_{}", secure_tokens::generate());
-    let prefix = key_prefix(&full);
-    let hash = secure_tokens::hash(&full);
-    let days = body.expires_in_days.unwrap_or(DEFAULT_CREDENTIAL_TTL_DAYS).clamp(1, 365);
-    let expires_at = chrono::Utc::now() + chrono::Duration::days(days);
-
-    let cred_id: Uuid = sqlx::query_scalar(
-        "INSERT INTO rootcx_system.sa_credentials (sa_user_id, name, prefix, key_hash, expires_at) \
-         VALUES ($1, $2, $3, $4, $5) RETURNING id",
-    )
-    .bind(id)
-    .bind(&body.name)
-    .bind(&prefix)
-    .bind(hash.as_slice())
-    .bind(expires_at)
-    .fetch_one(&pool)
-    .await?;
-
+    let cred = mint_credential(&pool, id, &body.name, body.expires_in_days).await?;
     Ok((StatusCode::CREATED, Json(json!({
-        "id": cred_id,
-        "key": full,
-        "prefix": prefix,
-        "expiresAt": expires_at.to_rfc3339(),
+        "id": cred.id,
+        "key": cred.key,
+        "prefix": cred.prefix,
+        "expiresAt": cred.expires_at.to_rfc3339(),
         "note": "store this key now; it is shown only once",
     }))))
 }

@@ -4,7 +4,7 @@ use anyhow::{Context, Result, bail, ensure};
 use clap::{Args, Subcommand};
 use rootcx_client::{ActionApprovalRequest, ActionApprovals, RuntimeClient};
 
-use crate::{client_from_config, theme};
+use crate::{session, theme};
 
 #[derive(Debug, Subcommand)]
 #[command(after_help = "\
@@ -58,7 +58,7 @@ pub struct Review {
 pub async fn run(cmd: ActionsCmd) -> Result<()> {
     match cmd {
         ActionsCmd::List { app_id, json } => {
-            let client = client_from_config().await?;
+            let client = session::connect().await?;
             let snapshot = client
                 .list_action_approvals(&app_id)
                 .await
@@ -78,7 +78,7 @@ pub async fn run(cmd: ActionsCmd) -> Result<()> {
                 review.yes,
                 io::stdin().is_terminal() && io::stdout().is_terminal(),
             )?;
-            let client = client_from_config().await?;
+            let client = session::connect().await?;
             let approved = approve(&client, &app_id, &action_id, &review, || {
                 confirm(&format!(
                     "Approve '{app_id}/{action_id}' with exactly this access and code?"
@@ -104,7 +104,7 @@ pub async fn run(cmd: ActionsCmd) -> Result<()> {
                 println!("Cancelled");
                 return Ok(());
             }
-            let client = client_from_config().await?;
+            let client = session::connect().await?;
             client
                 .revoke_action_approval(&app_id, &action_id)
                 .await

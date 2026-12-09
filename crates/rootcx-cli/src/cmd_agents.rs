@@ -1,9 +1,9 @@
 use anyhow::{Context, Result};
 
-use crate::client_from_config;
+use crate::session;
 
 pub async fn list(json: bool) -> Result<()> {
-    let client = client_from_config().await?;
+    let client = session::connect().await?;
     let agents = client.list_all_agents().await.context("list agents failed")?;
     if json {
         println!("{}", serde_json::to_string_pretty(&agents)?);
@@ -26,7 +26,7 @@ pub async fn list(json: bool) -> Result<()> {
 }
 
 pub async fn sessions(app_id: &str, json: bool) -> Result<()> {
-    let client = client_from_config().await?;
+    let client = session::connect().await?;
     let sessions = client.list_agent_sessions(app_id).await.context("list sessions failed")?;
     if json {
         println!("{}", serde_json::to_string_pretty(&sessions)?);

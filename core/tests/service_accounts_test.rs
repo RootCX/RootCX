@@ -477,3 +477,119 @@ async fn cron_run_as_stores_sa_as_owner() {
     assert_eq!(owner, sa, "created_by must be the SA, not the admin");
     rt.shutdown().await;
 }
+
+// ── Deploy keys: client credentials that release exactly one app ─────
+
+async fn mint_deploy_key(rt: &harness::TestRuntime, token: &str, app: &str) -> (StatusCode, Value) {
+    rt.request_as(Method::POST, &format!("/api/v1/apps/{app}/deploy-keys"), token, Some(&json!({}))).await
+}
+
+fn client_credentials(key: &Value) -> (Uuid, &str) {
+    (key["clientId"].as_str().unwrap().parse().unwrap(), key["clientSecret"].as_str().unwrap())
+}
+
+async fn upload_as(rt: &harness::TestRuntime, token: &str, path: &str, files: &[(&str, &[u8])]) -> StatusCode {
+    let part = reqwest::multipart::Part::bytes(harness::make_tar_gz(files)).file_name("release.tar.gz");
+    rt.client.post(rt.url(path)).bearer_auth(token)
+        .multipart(reqwest::multipart::Form::new().part("archive", part))
+        .send().await.unwrap().status()
+}
+
+fn app_manifest(app: &str) -> Value {
+    json!({ "appId": app, "name": app, "version": "1.0.0",
+            "dataContract": [{ "entityName": "items", "fields": [{ "name": "title", "type": "text" }] }] })
+}
+
+#[tokio::test]
+async fn deploy_key_releases_only_its_app() {
+    let rt = harness::TestRuntime::boot().await;
+    rt.install("other", "items").await;
+    let (s, key) = mint_deploy_key(&rt, &rt.token, "shop").await;
+    assert_eq!(s, StatusCode::CREATED, "mint: {key}");
+    let (sa, secret) = client_credentials(&key);
+    let tok = token_access(&rt, sa, secret).await;
+    let backend: &[(&str, &[u8])] = &[("index.ts", b"process.stdin.resume();")];
+    let frontend: &[(&str, &[u8])] = &[("index.html", b"<!doctype html>")];
+
+    let (s, body) = rt.request_as(Method::POST, "/api/v1/apps", &tok, Some(&app_manifest("shop"))).await;
+    assert_eq!(s, StatusCode::OK, "install its app: {body}");
+    assert_eq!(upload_as(&rt, &tok, "/api/v1/apps/shop/deploy", backend).await, StatusCode::OK, "deploy its backend");
+    assert_eq!(upload_as(&rt, &tok, "/api/v1/apps/shop/frontend", frontend).await, StatusCode::OK, "deploy its frontend");
+
+    let (s, _) = rt.request_as(Method::POST, "/api/v1/apps", &tok, Some(&app_manifest("other"))).await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "install another app");
+    assert_eq!(upload_as(&rt, &tok, "/api/v1/apps/other/deploy", backend).await, StatusCode::FORBIDDEN, "deploy another backend");
+    assert_eq!(upload_as(&rt, &tok, "/api/v1/apps/other/frontend", frontend).await, StatusCode::FORBIDDEN, "deploy another frontend");
+    let (s, _) = rt.request_as(Method::DELETE, "/api/v1/apps/shop", &tok, None).await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "uninstalling stays a platform-wide authority");
+    rt.shutdown().await;
+}
+
+#[tokio::test]
+async fn deploy_key_never_exceeds_its_creator() {
+    let rt = harness::TestRuntime::boot().await;
+    let manage = "admin:service_accounts.manage";
+    let too_long = "a".repeat(64);
+    let cases: [(&str, &[&str], &str, StatusCode); 7] = [
+        ("manager without release authority", &[manage], "shop", StatusCode::FORBIDDEN),
+        ("releaser who cannot manage accounts", &["admin:apps.install", "admin:apps.deploy"], "shop", StatusCode::FORBIDDEN),
+        ("manager releasing only another app", &[manage, "admin:apps.install:other", "admin:apps.deploy:other"], "shop", StatusCode::FORBIDDEN),
+        ("manager releasing this app", &[manage, "admin:apps.install:shop", "admin:apps.deploy:shop"], "shop", StatusCode::CREATED),
+        ("app id that is not an identifier", &["*"], "Shop-App", StatusCode::BAD_REQUEST),
+        ("app id over the PostgreSQL limit", &["*"], &too_long, StatusCode::BAD_REQUEST),
+        ("app id naming a Core schema", &["*"], "rootcx_system", StatusCode::BAD_REQUEST),
+    ];
+    for (i, (label, perms, app, expected)) in cases.into_iter().enumerate() {
+        let (tok, _) = human_with(&rt, &format!("minter{i}@t.local"), perms).await;
+        let (s, body) = mint_deploy_key(&rt, &tok, app).await;
+        assert_eq!(s, expected, "{label}: {body}");
+    }
+    rt.shutdown().await;
+}
+
+#[tokio::test]
+async fn deploy_key_never_adopts_a_hand_made_account() {
+    let rt = harness::TestRuntime::boot().await;
+    let (hand_made, _) = create_sa(&rt, "deploy-shop").await;
+    let (_, key) = mint_deploy_key(&rt, &rt.token, "shop").await;
+    assert_ne!(client_credentials(&key).0, hand_made, "a deploy key must not inherit another account's roles");
+    rt.shutdown().await;
+}
+
+#[tokio::test]
+async fn scoped_release_keys_never_reach_a_core_schema() {
+    let rt = harness::TestRuntime::boot().await;
+    for (i, schema) in ["public", "rootcx_system"].into_iter().enumerate() {
+        let (tok, _) = human_with(&rt, &format!("schema{i}@t.local"), &[&format!("admin:apps.deploy:{schema}")]).await;
+        let status = upload_as(&rt, &tok, &format!("/api/v1/apps/{schema}/frontend"), &[("index.html", b"x")]).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{schema}");
+    }
+    rt.shutdown().await;
+}
+
+#[tokio::test]
+async fn deploy_keys_rotate_on_one_account_per_app() {
+    let rt = harness::TestRuntime::boot().await;
+    let (_, first) = mint_deploy_key(&rt, &rt.token, "shop").await;
+    let (s, second) = mint_deploy_key(&rt, &rt.token, "shop").await;
+    assert_eq!(s, StatusCode::CREATED, "re-mint: {second}");
+    assert_eq!(first["clientId"], second["clientId"], "both keys must belong to the app's deploy account");
+    for key in [&first, &second] {
+        let (sa, secret) = client_credentials(key);
+        assert_eq!(token_status(&rt, sa, secret).await, StatusCode::OK, "key {} must stay usable", key["credentialId"]);
+    }
+    rt.shutdown().await;
+}
+
+#[tokio::test]
+async fn disabled_deploy_account_mints_no_key() {
+    let rt = harness::TestRuntime::boot().await;
+    let (_, key) = mint_deploy_key(&rt, &rt.token, "shop").await;
+    let (sa, _) = client_credentials(&key);
+    let (s, _) = rt.request_as(Method::POST, &format!("/api/v1/service-accounts/{sa}/disable"), &rt.token, None).await;
+    assert_eq!(s, StatusCode::OK);
+
+    let (s, body) = mint_deploy_key(&rt, &rt.token, "shop").await;
+    assert_eq!(s, StatusCode::CONFLICT, "a disabled deploy account must stay disabled: {body}");
+    rt.shutdown().await;
+}

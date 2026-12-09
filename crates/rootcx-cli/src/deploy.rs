@@ -1,5 +1,56 @@
 use std::path::Path;
 
+use anyhow::{Context, Result};
+use rootcx_types::AppManifest;
+
+use crate::{archive, bun, session};
+
+pub async fn run() -> Result<()> {
+    let cwd = std::env::current_dir()?;
+    let raw = std::fs::read_to_string(cwd.join("manifest.json"))
+        .with_context(|| format!("no manifest.json in {}. Run `rootcx new <name>` first", cwd.display()))?;
+    let manifest: AppManifest = serde_json::from_str(&raw).context("invalid manifest.json")?;
+    let app_id = &manifest.app_id;
+    let session = session::current()?;
+
+    if cwd.join("package.json").exists() {
+        let bun = bun::ensure().await?;
+        if !cwd.join("node_modules").exists() {
+            println!("→ installing dependencies");
+            bun::exec(&bun, &cwd, &["install"], &[]).await?;
+        }
+        if cwd.join("src").exists() {
+            println!("→ building frontend");
+            let base_flag = format!("--base=/apps/{app_id}/");
+            bun::exec(&bun, &cwd, &["run", "build", "--", &base_flag], &[("VITE_ROOTCX_URL", &session.url)]).await?;
+        }
+    }
+
+    // Authenticate after the build so it cannot outlive the short-lived access token.
+    let client = session.connect().await?;
+    let plan = plan_deploy(&cwd);
+    if plan.warn_missing_dist {
+        eprintln!("⚠ package.json without dist/: the frontend is not uploaded");
+    }
+    println!("→ installing manifest ({app_id})");
+    client.install_app(&manifest).await.context("install_app failed")?;
+
+    // Core restarts the worker as part of a backend deploy.
+    if plan.backend {
+        let tar = archive::pack_dir(&cwd, Path::new("backend"))?;
+        println!("→ uploading backend ({} bytes)", tar.len());
+        client.deploy_app(app_id, tar).await.context("deploy_app failed")?;
+    }
+    if plan.frontend {
+        let tar = archive::pack_dir(&cwd, Path::new("dist"))?;
+        println!("→ uploading frontend ({} bytes)", tar.len());
+        client.deploy_frontend(app_id, tar).await.context("deploy_frontend failed")?;
+    }
+
+    println!("✓ deployed {app_id}");
+    Ok(())
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct DeployPlan {
     pub backend: bool,

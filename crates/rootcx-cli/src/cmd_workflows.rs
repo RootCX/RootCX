@@ -3,10 +3,10 @@ use futures_util::StreamExt;
 use serde_json::{json, Value};
 use std::io::Write;
 
-use crate::client_from_config;
+use crate::session;
 
 pub async fn list(json_flag: bool) -> Result<()> {
-    let client = client_from_config().await?;
+    let client = session::connect().await?;
     let base = client.base_url();
     let token = client.token();
     let http = reqwest::Client::new();
@@ -45,7 +45,7 @@ pub async fn describe(id: &str) -> Result<()> {
 }
 
 pub async fn run(id: &str) -> Result<()> {
-    let client = client_from_config().await?;
+    let client = session::connect().await?;
     let base = client.base_url();
     let token = client.token();
     let http = reqwest::Client::new();
@@ -146,7 +146,7 @@ pub async fn disable(id: &str) -> Result<()> {
 }
 
 async fn set_enabled(id: &str, enabled: bool) -> Result<()> {
-    let client = client_from_config().await?;
+    let client = session::connect().await?;
     let base = client.base_url();
     let token = client.token();
     let http = reqwest::Client::new();
@@ -173,7 +173,7 @@ pub async fn rm(id: &str, yes: bool) -> Result<()> {
             return Ok(());
         }
     }
-    let client = client_from_config().await?;
+    let client = session::connect().await?;
     let base = client.base_url();
     let token = client.token();
     let http = reqwest::Client::new();
@@ -205,7 +205,7 @@ pub async fn import(file: &str) -> Result<()> {
         .and_then(|s| s.to_str())
         .unwrap_or("imported");
 
-    let client = client_from_config().await?;
+    let client = session::connect().await?;
     let base = client.base_url();
     let token = client.token();
     let http = reqwest::Client::new();
@@ -226,7 +226,7 @@ pub async fn import(file: &str) -> Result<()> {
 }
 
 async fn get_workflow(id: &str) -> Result<Value> {
-    let client = client_from_config().await?;
+    let client = session::connect().await?;
     let base = client.base_url();
     let token = client.token();
     let http = reqwest::Client::new();

@@ -4,7 +4,7 @@ use rootcx_types::AppManifest;
 use serde::Serialize;
 use serde_json::Value as JsonValue;
 
-use crate::{auth, config};
+use crate::session;
 
 #[derive(Serialize)]
 struct StatusReport {
@@ -45,17 +45,13 @@ async fn collect() -> StatusReport {
 }
 
 async fn collect_core() -> Option<CoreReport> {
-    let mut cfg = config::load().ok()?;
-    let url = cfg.url.clone();
-    let client = RuntimeClient::new(&url);
-    let reachable = client.is_available().await;
-    if !reachable {
-        return Some(CoreReport { url, reachable: false, authenticated: false, user: None, runtime_version: None });
+    let session = session::current().ok()?;
+    let url = session.url.clone();
+    let unauthenticated = |reachable| CoreReport { url: url.clone(), reachable, authenticated: false, user: None, runtime_version: None };
+    if !RuntimeClient::new(&url).is_available().await {
+        return Some(unauthenticated(false));
     }
-    let _ = auth::ensure_valid_token(&mut cfg).await;
-    if let Some(t) = cfg.token.take() {
-        client.set_token(Some(t));
-    }
+    let Ok(client) = session.connect().await else { return Some(unauthenticated(true)) };
     let (me_result, status_result) = tokio::join!(client.me(), client.status());
     let (authenticated, user) = match me_result {
         Ok(u) => (true, Some(u)),

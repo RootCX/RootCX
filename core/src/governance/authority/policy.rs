@@ -60,6 +60,21 @@ pub async fn require_perm(pool: &PgPool, user_id: Uuid, perm: &str) -> Result<()
     else { Err(ApiError::Forbidden(format!("permission denied: {perm}"))) }
 }
 
+/// App lifecycle authority: the platform-wide `key`, or `key:{app_id}` confining it
+/// to one app (`key:*` covers every app through the usual wildcard rule).
+pub async fn has_app_permission(pool: &PgPool, user_id: Uuid, key: &str, app_id: &str) -> Result<bool, ApiError> {
+    // Only an installable app id gets the scoped form: it cannot reach a deeper `:` segment or a Core schema.
+    let scoped = crate::manifest::validate_app_id(app_id).is_ok().then(|| format!("{key}:{app_id}"));
+    Ok(sqlx::query_scalar::<_, bool>(
+        "SELECT rootcx_system.has_permission($1, $2) OR rootcx_system.has_permission($1, $3)",
+    ).bind(user_id).bind(key).bind(scoped).fetch_one(pool).await?)
+}
+
+pub async fn require_app_perm(pool: &PgPool, user_id: Uuid, key: &str, app_id: &str) -> Result<(), ApiError> {
+    if has_app_permission(pool, user_id, key, app_id).await? { Ok(()) }
+    else { Err(ApiError::Forbidden(format!("permission denied: {key}"))) }
+}
+
 pub async fn require_admin(pool: &PgPool, user_id: Uuid) -> Result<(), ApiError> {
     let (_, perms) = resolve_permissions(pool, user_id).await?;
     if perms.iter().any(|p| p == "*") { Ok(()) }

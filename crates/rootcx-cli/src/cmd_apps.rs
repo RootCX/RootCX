@@ -1,9 +1,9 @@
 use anyhow::{Context, Result};
 
-use crate::{client_from_config, theme};
+use crate::{session, theme};
 
 pub async fn list(json: bool) -> Result<()> {
-    let client = client_from_config().await?;
+    let client = session::connect().await?;
     let apps = client.list_apps().await.context("list apps failed")?;
     if json {
         println!("{}", serde_json::to_string_pretty(&apps)?);
@@ -21,7 +21,7 @@ pub async fn list(json: bool) -> Result<()> {
 }
 
 pub async fn describe(app_id: &str, json: bool) -> Result<()> {
-    let client = client_from_config().await?;
+    let client = session::connect().await?;
     let app = client.get_app(app_id).await.context("get app failed")?;
     if json {
         println!("{}", serde_json::to_string_pretty(&app)?);
@@ -58,8 +58,19 @@ pub async fn rm(app_id: &str, yes: bool) -> Result<()> {
             return Ok(());
         }
     }
-    let client = client_from_config().await?;
+    let client = session::connect().await?;
     client.uninstall_app(app_id).await.context("uninstall failed")?;
     println!("✓ uninstalled {app_id}");
+    Ok(())
+}
+
+/// Human guidance goes to stderr so stdout is a ready-to-use env file.
+pub async fn create_deploy_key(app_id: &str, expires_in_days: Option<u32>) -> Result<()> {
+    let client = session::connect().await?;
+    let key = client.create_deploy_key(app_id, expires_in_days).await.context("create deploy key failed")?;
+    let url = client.base_url();
+    eprintln!("✓ deploy key {} for {app_id} on {url} (expires {})", key.credential_id, key.expires_at);
+    eprintln!("  Store these as CI secrets: the secret is not shown again.");
+    println!("ROOTCX_URL={url}\nROOTCX_CLIENT_ID={}\nROOTCX_CLIENT_SECRET={}", key.client_id, key.client_secret);
     Ok(())
 }

@@ -190,7 +190,7 @@ pub async fn install_app(
 ) -> Result<Json<JsonValue>, ApiError> {
     let (pool, secrets) = pool_and_secrets(&rt);
     if !crate::extensions::rbac::is_first_boot(&pool).await? {
-        let ok = crate::governance::authority::has_permission_db(&pool, identity.user_id, "admin:apps.install").await?
+        let ok = crate::governance::authority::has_app_permission(&pool, identity.user_id, "admin:apps.install", &manifest.app_id).await?
             || crate::governance::authority::has_permission_db(&pool, identity.user_id, "platform:apps.create").await?;
         if !ok {
             return Err(ApiError::Forbidden("permission denied: admin:apps.install or platform:apps.create".into()));
