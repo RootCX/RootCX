@@ -840,13 +840,17 @@ pub async fn federated_query(
     State(rt): State<SharedRuntime>,
     Path(identity_kind): Path<String>,
     identity: Identity,
+    application: Option<axum::Extension<crate::application_domain::ApplicationScope>>,
     Json(body): Json<QueryRequest>,
 ) -> Result<Json<JsonValue>, ApiError> {
     let pool = pool(&rt);
-    let targets = find_entities_by_identity(&pool, &identity_kind, None)
+    let mut targets = find_entities_by_identity(&pool, &identity_kind, None)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
 
+    if let Some(axum::Extension(scope)) = application {
+        targets.retain(|(app, _, _)| app == &scope.0);
+    }
     let mut unions: Vec<String> = Vec::new();
     let mut all_binds: Vec<String> = Vec::new();
     let mut bind_offset = 0usize;

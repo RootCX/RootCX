@@ -1,4 +1,5 @@
 mod api_error;
+mod application_domain;
 mod builder;
 pub mod app_migrations;
 pub mod auth;
