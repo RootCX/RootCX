@@ -6,7 +6,7 @@ Core versions. The CLI and the SDK are versioned and released separately; see
 Releases marked **Breaking** need the matching guide in
 [docs/](docs/README.md#migration-guides) before you upgrade.
 
-## Unreleased
+## 0.34.0 - 2026-12-09
 
 - `admin:apps.install:{app}` and `admin:apps.deploy:{app}` authorize installing
   and deploying one app; the unscoped keys still cover every app. Uninstalling
