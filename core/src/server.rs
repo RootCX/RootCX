@@ -98,7 +98,8 @@ pub async fn serve(runtime: SharedRuntime, port: u16) -> Result<(), std::io::Err
         .layer(axum::middleware::from_fn_with_state(runtime.clone(), crate::governance::app_deletion::availability))
         .layer(axum::Extension(auth_config))
         .layer(cors)
-        .with_state(runtime);
+        .with_state(runtime.clone());
+    let router = router.clone().merge(crate::application_domain::routes(runtime, router));
     let bind = if std::env::var("ROOTCX_BIND").is_ok() { "0.0.0.0" } else { "127.0.0.1" };
     let listener = tokio::net::TcpListener::bind(format!("{bind}:{port}")).await?;
     tracing::info!(port = port, bind = bind, "runtime HTTP server listening");

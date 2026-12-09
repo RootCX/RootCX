@@ -15,6 +15,7 @@ rootcx-platform.workspace = true
 rootcx-types.workspace = true
 axum = { version = "0.8", features = ["multipart"] }
 base64 = "0.22"
+tower = { version = "0.5", features = ["util"] }
 tower-http = { version = "0.6", features = ["cors"] }
 async-trait = "0.1"
 rmcp = { version = "3.0.0", features = ["transport-streamable-http-server"] }
