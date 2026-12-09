@@ -18,6 +18,17 @@ pub enum ClientError {
     Api { status: u16, message: String },
 }
 
+/// Credentials that release exactly one app; `client_secret` is only ever returned once,
+/// so the type has no `Debug` that could print it.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeployKey {
+    pub client_id: String,
+    pub client_secret: String,
+    pub credential_id: String,
+    pub expires_at: String,
+}
+
 #[derive(Clone)]
 pub struct RuntimeClient {
     base_url: String,
@@ -60,6 +71,22 @@ impl RuntimeClient {
 
     pub async fn status(&self) -> Result<OsStatus, ClientError> {
         let resp = self.authed(self.client.get(self.api("/status"))).send().await?;
+        check_response(resp).await?.json().await.map_err(Into::into)
+    }
+
+    /// Client-credentials grant (RFC 6749 section 4.4): a service account's key for an access token.
+    pub async fn client_credentials_token(&self, client_id: &str, client_secret: &str) -> Result<String, ClientError> {
+        #[derive(serde::Deserialize)]
+        struct AccessToken { access_token: String }
+        let form = [("grant_type", "client_credentials"), ("client_id", client_id), ("client_secret", client_secret)];
+        let resp = self.client.post(self.api("/auth/token")).form(&form).send().await?;
+        Ok(check_response(resp).await?.json::<AccessToken>().await?.access_token)
+    }
+
+    pub async fn create_deploy_key(&self, app_id: &str, expires_in_days: Option<u32>) -> Result<DeployKey, ClientError> {
+        let resp = self.authed(self.client.post(self.api(&format!("/apps/{app_id}/deploy-keys"))))
+            .json(&serde_json::json!({ "expiresInDays": expires_in_days }))
+            .send().await?;
         check_response(resp).await?.json().await.map_err(Into::into)
     }
 

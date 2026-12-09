@@ -62,7 +62,8 @@ it also removes subprocesses after a panic or timeout. Infrastructure and build
 failures are reported before test execution; they are not passing test results.
 
 Run `make core-verify` before publishing a Core release.
-The Core gate also includes lifecycle authority and app migration refusal tests.
+The Core gate also includes lifecycle authority, app migration refusal and
+service-account tests, including deploy-key confinement.
 It includes `whatsapp_actions_test`, an isolated binary that exercises channel
 Web/WhatsApp tool parity, configured supervision and delegated child-agent
 execution with real workers and PostgreSQL.

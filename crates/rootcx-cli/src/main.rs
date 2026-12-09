@@ -1,8 +1,5 @@
-use anyhow::{Context, Result};
+use anyhow::Result;
 use clap::{Parser, Subcommand};
-use rootcx_client::RuntimeClient;
-use rootcx_types::AppManifest;
-use std::path::Path;
 
 mod archive;
 mod auth;
@@ -22,6 +19,7 @@ mod init;
 mod logo;
 mod oidc;
 mod scaffold;
+mod session;
 mod sse;
 mod theme;
 mod upgrade;
@@ -83,6 +81,10 @@ EXAMPLES
   $ rootcx auth login https://core.example.com
   $ rootcx apps list
   $ rootcx agents invoke my_app \"hello\"
+
+ENVIRONMENT
+  ROOTCX_URL, ROOTCX_CLIENT_ID, ROOTCX_CLIENT_SECRET
+               Deploy non-interactively from CI (see `rootcx auth --help`)
 
 LEARN MORE
   Use `rootcx <command> --help` for details on a command.
@@ -156,6 +158,13 @@ EXAMPLES
   $ rootcx auth login                # reuse saved URL
   $ rootcx auth whoami
   $ rootcx auth logout
+
+CI AND AUTOMATION
+  With these variables set, every command signs in with a deploy key
+  instead of the saved session (see `rootcx apps deploy-key create`):
+    ROOTCX_URL            Core the key belongs to
+    ROOTCX_CLIENT_ID      Deploy key ID
+    ROOTCX_CLIENT_SECRET  Deploy key secret
 ";
 
 const APPS_HELP: &str = "\
@@ -165,10 +174,11 @@ USAGE
   rootcx apps <command> [flags]
 
 COMMANDS
-  list      List installed apps (alias: ls)
-  describe  Show app structure (entities, fields, types)
-  actions   Review, approve, and revoke backend action access
-  rm        Uninstall an app (requires confirmation)
+  list        List installed apps (alias: ls)
+  describe    Show app structure (entities, fields, types)
+  actions     Review, approve, and revoke backend action access
+  deploy-key  Create credentials that deploy one app from CI
+  rm          Uninstall an app (requires confirmation)
 
 EXAMPLES
   $ rootcx apps list
@@ -177,6 +187,7 @@ EXAMPLES
   $ rootcx apps actions list my_app
   $ rootcx apps actions approve my_app send_report
   $ rootcx apps actions revoke my_app send_report
+  $ rootcx apps deploy-key create my_app > ci.env
   $ rootcx apps rm my_app
   $ rootcx apps rm my_app -y        # skip confirmation
 ";
@@ -295,6 +306,9 @@ enum AppsCmd {
         #[arg(long)]
         json: bool,
     },
+    /// Create credentials that deploy one app from CI
+    #[command(subcommand)]
+    DeployKey(DeployKeyCmd),
     /// Uninstall an app
     Rm {
         /// App ID to uninstall
@@ -302,6 +316,18 @@ enum AppsCmd {
         /// Skip confirmation prompt
         #[arg(short = 'y', long)]
         yes: bool,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum DeployKeyCmd {
+    /// Create a key that can only install and deploy this app; prints its CI variables
+    Create {
+        /// App ID the key deploys
+        app_id: String,
+        /// Days until the key expires (default 90)
+        #[arg(long, value_parser = clap::value_parser!(u32).range(1..=365))]
+        expires_in_days: Option<u32>,
     },
 }
 
@@ -521,7 +547,7 @@ async fn main() -> Result<()> {
     match cli.cmd {
         Cmd::Init => init::run().await,
         Cmd::New { name } => scaffold::run(&name, &std::env::current_dir()?).await,
-        Cmd::Deploy => run_deploy().await,
+        Cmd::Deploy => deploy::run().await,
         Cmd::Status { json } => cmd_status::run(json).await,
         Cmd::Auth(sub) => match sub {
             AuthCmd::Login { url, token } => cmd_auth::login(url.as_deref(), token).await,
@@ -532,11 +558,14 @@ async fn main() -> Result<()> {
             AppsCmd::Actions(sub) => cmd_actions::run(sub).await,
             AppsCmd::List { json } => cmd_apps::list(json).await,
             AppsCmd::Describe { app_id, json } => cmd_apps::describe(&app_id, json).await,
+            AppsCmd::DeployKey(DeployKeyCmd::Create { app_id, expires_in_days }) => {
+                cmd_apps::create_deploy_key(&app_id, expires_in_days).await
+            }
             AppsCmd::Rm { app_id, yes } => cmd_apps::rm(&app_id, yes).await,
         },
         Cmd::Agents(sub) => match sub {
             AgentsCmd::Invoke { app_id, message, session } => {
-                sse::invoke(&client_from_config().await?, &app_id, &message, session.as_deref()).await
+                sse::invoke(&session::connect().await?, &app_id, &message, session.as_deref()).await
             }
             AgentsCmd::List { json } => cmd_agents::list(json).await,
             AgentsCmd::Sessions { app_id, json } => cmd_agents::sessions(&app_id, json).await,
@@ -564,74 +593,6 @@ async fn main() -> Result<()> {
         Cmd::Completions { shell } => cmd_completions::run(shell),
         Cmd::Upgrade { version } => upgrade::run(version).await,
     }
-}
-
-pub(crate) async fn client_from_config() -> Result<RuntimeClient> {
-    let mut cfg = config::load().context("not signed in. Run `rootcx auth login <url>` or `rootcx init` first")?;
-    auth::ensure_valid_token(&mut cfg).await?;
-    let client = RuntimeClient::new(&cfg.url);
-    if let Some(t) = cfg.token {
-        client.set_token(Some(t));
-    }
-    Ok(client)
-}
-
-async fn run_deploy() -> Result<()> {
-    let cwd = std::env::current_dir()?;
-    let manifest_path = cwd.join("manifest.json");
-    let raw = std::fs::read_to_string(&manifest_path)
-        .context(format!("no manifest.json in {}. Run `rootcx new <name>` first", cwd.display()))?;
-    let manifest: AppManifest = serde_json::from_str(&raw)
-        .context("invalid manifest.json")?;
-    let app_id = manifest.app_id.clone();
-
-    let client = client_from_config().await?;
-    let core_url = client.base_url();
-
-    if cwd.join("package.json").exists() {
-        let bun = bun::ensure().await?;
-
-        if !cwd.join("node_modules").exists() {
-            println!("→ installing dependencies");
-            bun::exec(&bun, &cwd, &["install"], &[]).await?;
-        }
-
-        if cwd.join("src").exists() {
-            println!("→ building frontend");
-            let base_flag = format!("--base=/apps/{app_id}/");
-            let args = &["run", "build", "--", &base_flag];
-            bun::exec(&bun, &cwd, args, &[("VITE_ROOTCX_URL", core_url)]).await?;
-        }
-    }
-
-    let plan = deploy::plan_deploy(&cwd);
-    println!("→ installing manifest ({})", app_id);
-    client.install_app(&manifest).await.context("install_app failed")?;
-
-    if plan.backend {
-        println!("→ packaging backend/");
-        let tar = archive::pack_dir(&cwd, Path::new("backend"))?;
-        println!("→ uploading backend ({} bytes)", tar.len());
-        client.deploy_app(&app_id, tar).await.context("deploy_app failed")?;
-    }
-
-    if plan.frontend {
-        println!("→ packaging dist/");
-        let tar = archive::pack_dir(&cwd, Path::new("dist"))?;
-        println!("→ uploading frontend ({} bytes)", tar.len());
-        client.deploy_frontend(&app_id, tar).await.context("deploy_frontend failed")?;
-    }
-
-    if plan.backend {
-        println!("→ starting worker");
-        match client.start_worker(&app_id).await {
-            Ok(msg) => println!("  {msg}"),
-            Err(e) => eprintln!("  ⚠ worker start: {e}"),
-        }
-    }
-
-    println!("✓ deployed {app_id}");
-    Ok(())
 }
 
 #[cfg(test)]
@@ -672,6 +633,8 @@ mod cli_parse_tests {
             (&["auth", "whoami", "--json"], |c| matches!(c, Cmd::Auth(AuthCmd::Whoami { json: true }))),
             (&["apps", "list"], |c| matches!(c, Cmd::Apps(AppsCmd::List { json: false }))),
             (&["apps", "ls"], |c| matches!(c, Cmd::Apps(AppsCmd::List { .. }))),
+            (&["apps", "deploy-key", "create", "shop"], |c| matches!(c, Cmd::Apps(AppsCmd::DeployKey(DeployKeyCmd::Create { app_id, expires_in_days: None })) if app_id == "shop")),
+            (&["apps", "deploy-key", "create", "shop", "--expires-in-days", "30"], |c| matches!(c, Cmd::Apps(AppsCmd::DeployKey(DeployKeyCmd::Create { expires_in_days: Some(30), .. })))),
             (&["apps", "rm", "foo"], |c| matches!(c, Cmd::Apps(AppsCmd::Rm { app_id, yes: false }) if app_id == "foo")),
             (&["apps", "rm", "foo", "-y"], |c| matches!(c, Cmd::Apps(AppsCmd::Rm { yes: true, .. }))),
             (&["agents", "list"], |c| matches!(c, Cmd::Agents(AgentsCmd::List { .. }))),
@@ -719,6 +682,10 @@ mod cli_parse_tests {
     fn required_positionals_are_enforced() {
         assert!(parse(&["new"]).is_err(), "`new` requires a name");
         assert!(parse(&["apps", "rm"]).is_err(), "`apps rm` requires an app_id");
+        assert!(parse(&["apps", "deploy-key", "create"]).is_err(), "`apps deploy-key create` requires an app_id");
+        for days in ["0", "366"] {
+            assert!(parse(&["apps", "deploy-key", "create", "a", "--expires-in-days", days]).is_err(), "{days} days must be refused before reaching Core");
+        }
         assert!(parse(&["agents", "invoke", "a"]).is_err(), "`agents invoke` requires message");
         assert!(parse(&["agents", "sessions"]).is_err(), "`agents sessions` requires app_id");
         assert!(parse(&["data", "list", "a"]).is_err(), "`data list` requires entity");

@@ -28,10 +28,9 @@ pub fn logout() -> Result<()> {
 }
 
 pub async fn whoami(json: bool) -> Result<()> {
-    let cfg = config::load().context("not signed in")?;
-    let client = crate::client_from_config().await?;
+    let client = crate::session::connect().await?;
     let user = client.me().await.context("whoami failed")?;
-    let workspace_url = cfg.url.trim_end_matches('/');
+    let workspace_url = client.base_url();
     if json {
         println!("{}", serde_json::to_string_pretty(&with_workspace_url(user, workspace_url))?);
         return Ok(());

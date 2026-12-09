@@ -26,6 +26,8 @@
 | Row-access contract | The validated, versioned Core projection used to reconcile ownership, sharing, sensitive privileges, and RLS |
 | SQL admission | Checks on new manifest SQL declarations before DDL; existing database objects remain operator-managed and are not audited at boot |
 | Lifecycle worker | The fixed no-user worker that runs `onStart` without implicit data authority |
+| Deploy key | A client-credentials pair that installs and deploys exactly one app on the Core that issued it |
+| Deploy account | The service account holding an app's deploy keys; its granted authority is that app's scoped install and deploy permissions |
 | Approved action | A declared backend action whose exact local CRUD authority and executable release an administrator has reviewed and approved |
 | Action authority | The approved local entity/verb ceiling used by reviewed backend code; distinct from the user's permission to invoke the action |
 | Approval database role | An exact PostgreSQL role per approval; undeclared tables/verbs error, sensitive reads stay forbidden, and referential write effects require explicit authority |

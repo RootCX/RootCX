@@ -285,9 +285,6 @@ async fn deploy_app(app_dir: &Path, app_id: &str, url: &str, token: &str) -> Res
         let tar = archive::pack_dir(app_dir, Path::new("dist"))?;
         client.deploy_frontend(app_id, tar).await.context("deploy frontend")?;
     }
-    if plan.backend {
-        client.start_worker(app_id).await.ok();
-    }
     sp.stop("Deployed");
     Ok(())
 }

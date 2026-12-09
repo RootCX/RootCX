@@ -49,7 +49,7 @@ pub async fn deploy_backend(
     if app_id == "core" {
         return Err(ApiError::BadRequest("reserved app_id".into()));
     }
-    crate::governance::authority::require_perm(rt.pool(), identity.user_id, "admin:apps.deploy").await?;
+    crate::governance::authority::require_app_perm(rt.pool(), identity.user_id, "admin:apps.deploy", &app_id).await?;
     crate::builder::guard_external_mutation(&rt, &app_id).await?;
 
     let bytes = read_archive(&mut multipart).await?;
@@ -229,7 +229,7 @@ pub async fn deploy_frontend(
     if app_id == "core" {
         return Err(ApiError::BadRequest("reserved app_id".into()));
     }
-    crate::governance::authority::require_perm(rt.pool(), identity.user_id, "admin:apps.deploy").await?;
+    crate::governance::authority::require_app_perm(rt.pool(), identity.user_id, "admin:apps.deploy", &app_id).await?;
     crate::builder::guard_external_mutation(&rt, &app_id).await?;
 
     let frontend_dir = rt.data_dir().join("frontends").join(&app_id);
