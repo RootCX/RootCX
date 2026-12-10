@@ -15,6 +15,7 @@ migration steps, and the decision record.
 | [publications.md](publications.md) | Exposing an approved set of rows and fields as public data |
 | [mcp.md](mcp.md) | The inbound MCP server every Core exposes |
 | [deploy-keys.md](deploy-keys.md) | Releasing one app from an automated pipeline without an interactive sign-in |
+| [ci.md](ci.md) | GitHub Actions and GitLab CI pipelines that deploy each environment from Git |
 | [PACKAGES.md](PACKAGES.md) | Package ownership, dependency graph, and release order |
 | [testing.md](testing.md) | Running the Core test suite through the pinned Docker image |
 

@@ -1,54 +1,98 @@
 use std::path::Path;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
+use rootcx_client::RuntimeClient;
 use rootcx_types::AppManifest;
 
+use crate::release::{self, Release};
 use crate::{archive, bun, session};
 
-pub async fn run() -> Result<()> {
-    let cwd = std::env::current_dir()?;
-    let raw = std::fs::read_to_string(cwd.join("manifest.json"))
-        .with_context(|| format!("no manifest.json in {}. Run `rootcx new <name>` first", cwd.display()))?;
-    let manifest: AppManifest = serde_json::from_str(&raw).context("invalid manifest.json")?;
-    let app_id = &manifest.app_id;
-    let session = session::current()?;
+/// Deploys a release built by `rootcx build`, or builds the current project first.
+pub async fn run(release_file: Option<&Path>) -> Result<()> {
+    let release = match release_file {
+        Some(path) => Release::from_bytes(&std::fs::read(path).with_context(|| format!("read {}", path.display()))?)?,
+        None => build(&std::env::current_dir()?).await?,
+    };
+    // Authenticate after the build so it cannot outlive the short-lived access token.
+    upload(&session::connect().await?, release).await
+}
 
-    if cwd.join("package.json").exists() {
+pub async fn build_to(out: &Path) -> Result<()> {
+    let release = build(&std::env::current_dir()?).await?;
+    let bytes = release.to_bytes()?;
+    std::fs::write(out, &bytes).with_context(|| format!("write {}", out.display()))?;
+    println!("✓ built {} {} → {}", release.manifest()?.app_id, release::digest(&bytes), out.display());
+    Ok(())
+}
+
+/// Builds without credentials or Core URL: the frontend calls the Core that
+/// serves it, so one release fits every environment.
+pub async fn build(dir: &Path) -> Result<Release> {
+    let manifest = std::fs::read(dir.join("manifest.json"))
+        .with_context(|| format!("no manifest.json in {}. Run `rootcx new <name>` first", dir.display()))?;
+    let app_id = serde_json::from_slice::<AppManifest>(&manifest).context("invalid manifest.json")?.app_id;
+    let ci = std::env::var("CI").ok();
+
+    if dir.join("package.json").exists() {
         let bun = bun::ensure().await?;
-        if !cwd.join("node_modules").exists() {
+        if !dir.join("node_modules").exists() {
             println!("→ installing dependencies");
-            bun::exec(&bun, &cwd, &["install"], &[]).await?;
+            bun::exec(&bun, dir, &install_args(dir, ci.as_deref())?, &[]).await?;
         }
-        if cwd.join("src").exists() {
+        if dir.join("src").exists() {
             println!("→ building frontend");
-            let base_flag = format!("--base=/apps/{app_id}/");
-            bun::exec(&bun, &cwd, &["run", "build", "--", &base_flag], &[("VITE_ROOTCX_URL", &session.url)]).await?;
+            bun::exec(&bun, dir, &["run", "build", "--", &format!("--base=/apps/{app_id}/")], &[]).await?;
         }
     }
+    let backend = dir.join("backend");
+    if backend.join("package.json").exists() {
+        // Core installs exactly what this lockfile pins.
+        let mut args = install_args(&backend, ci.as_deref())?;
+        args.push("--lockfile-only");
+        println!("→ locking backend dependencies");
+        bun::exec(&bun::ensure().await?, &backend, &args, &[]).await?;
+    }
 
-    // Authenticate after the build so it cannot outlive the short-lived access token.
-    let client = session.connect().await?;
-    let plan = plan_deploy(&cwd);
+    let plan = plan_deploy(dir);
     if plan.warn_missing_dist {
         eprintln!("⚠ package.json without dist/: the frontend is not uploaded");
     }
-    println!("→ installing manifest ({app_id})");
+    let pack = |include: bool, rel: &str| include.then(|| archive::pack_dir(dir, Path::new(rel))).transpose();
+    Ok(Release { backend: pack(plan.backend, "backend")?, frontend: pack(plan.frontend, "dist")?, manifest })
+}
+
+pub async fn upload(client: &RuntimeClient, release: Release) -> Result<()> {
+    let manifest = release.manifest()?;
+    let app_id = &manifest.app_id;
+    println!("→ deploying {app_id} {}", release::digest(&release.to_bytes()?));
     client.install_app(&manifest).await.context("install_app failed")?;
 
     // Core restarts the worker as part of a backend deploy.
-    if plan.backend {
-        let tar = archive::pack_dir(&cwd, Path::new("backend"))?;
+    if let Some(tar) = release.backend {
         println!("→ uploading backend ({} bytes)", tar.len());
         client.deploy_app(app_id, tar).await.context("deploy_app failed")?;
     }
-    if plan.frontend {
-        let tar = archive::pack_dir(&cwd, Path::new("dist"))?;
+    if let Some(tar) = release.frontend {
         println!("→ uploading frontend ({} bytes)", tar.len());
         client.deploy_frontend(app_id, tar).await.context("deploy_frontend failed")?;
     }
 
     println!("✓ deployed {app_id}");
     Ok(())
+}
+
+/// In CI, dependencies come only from the committed lockfile, so every
+/// environment deploys exactly what Git pins. `CI` follows the convention
+/// shared by CI systems and package managers: set and not "false".
+fn install_args(dir: &Path, ci: Option<&str>) -> Result<Vec<&'static str>> {
+    let in_ci = ci.is_some_and(|v| !v.is_empty() && v != "false");
+    if !in_ci {
+        return Ok(vec!["install"]);
+    }
+    if !["bun.lock", "bun.lockb"].iter().any(|f| dir.join(f).is_file()) {
+        bail!("no lockfile in {}: CI installs dependencies only from a committed lockfile. Run `bun install` there and commit bun.lock", dir.display());
+    }
+    Ok(vec!["install", "--frozen-lockfile"])
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -73,6 +117,31 @@ pub fn plan_deploy(cwd: &Path) -> DeployPlan {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ci_installs_only_from_a_committed_lockfile() {
+        let cases = [
+            ("local", None, None, "install"),
+            ("CI=false", Some("false"), None, "install"),
+            ("empty CI", Some(""), None, "install"),
+            ("CI with bun.lock", Some("true"), Some("bun.lock"), "install --frozen-lockfile"),
+            ("CI with legacy bun.lockb", Some("1"), Some("bun.lockb"), "install --frozen-lockfile"),
+            ("CI without lockfile", Some("true"), None, "refused"),
+            ("CI with a foreign lockfile", Some("true"), Some("package-lock.json"), "refused"),
+        ];
+        for (label, ci, lockfile, expected) in cases {
+            let p = crate::testutil::scratch(&format!("deploy-install-{}", label.replace([' ', '='], "-")));
+            if let Some(f) = lockfile {
+                crate::testutil::touch(&p.join(f));
+            }
+            let got = match install_args(&p, ci) {
+                Ok(args) => args.join(" "),
+                Err(e) if e.to_string().contains("commit bun.lock") => "refused".into(),
+                Err(e) => panic!("{label}: unexpected error {e}"),
+            };
+            assert_eq!(got, expected, "{label}");
+        }
+    }
 
     #[test]
     fn empty_dir_does_nothing() {

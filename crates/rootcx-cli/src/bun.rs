@@ -69,17 +69,31 @@ pub async fn ensure() -> Result<PathBuf> {
 /// Run a command with the managed Bun binary.
 pub async fn exec(bun: &Path, cwd: &Path, args: &[&str], env: &[(&str, &str)]) -> Result<()> {
     let display = format!("bun {}", args.join(" "));
+    let out = command(bun, cwd, args, env).output().await.with_context(|| format!("{display}: spawn failed"))?;
+    if !out.status.success() {
+        bail!("{display}: exited with {}\n{}", out.status, String::from_utf8_lossy(&out.stderr).trim_end());
+    }
+    Ok(())
+}
+
+fn command(bun: &Path, cwd: &Path, args: &[&str], env: &[(&str, &str)]) -> tokio::process::Command {
     let mut cmd = tokio::process::Command::new(bun);
     cmd.args(args)
         .current_dir(cwd)
-        .stdout(std::process::Stdio::inherit())
-        .stderr(std::process::Stdio::inherit());
-    for (k, v) in env {
-        cmd.env(k, v);
+        .envs(env.iter().copied())
+        // Dependency and build code runs here: keep the deploy key out of its environment.
+        .env_remove("ROOTCX_CLIENT_SECRET");
+    cmd
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bun_never_inherits_the_deploy_key_secret() {
+        let cmd = command(Path::new("bun"), Path::new("."), &["run", "build"], &[("VITE_ROOTCX_URL", "u")]);
+        let removed = cmd.as_std().get_envs().any(|(k, v)| k == "ROOTCX_CLIENT_SECRET" && v.is_none());
+        assert!(removed, "ROOTCX_CLIENT_SECRET must be removed from Bun's environment");
     }
-    let out = cmd.output().await.with_context(|| format!("{display}: spawn failed"))?;
-    if !out.status.success() {
-        bail!("{display}: exited with {}", out.status);
-    }
-    Ok(())
 }

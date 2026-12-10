@@ -41,6 +41,9 @@ nothing is written to disk. `ROOTCX_URL` is required with them, and empty values
 count as unset, so a missing pipeline secret fails instead of falling back to
 another Core.
 
+[ci.md](ci.md) provides ready-made GitHub Actions and GitLab CI pipelines that
+deploy each environment from Git with its key.
+
 ## What a key can do
 
 The deploy account of `my_app` is `sa+deploy.my_app@localhost`. Its role

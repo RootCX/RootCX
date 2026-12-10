@@ -25,3 +25,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: bash scripts/core-test.sh verify
+
+  cli:
+    # The test Postgres image is published for arm64 only.
+    runs-on: ubuntu-22.04-arm
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: make deps
+      # Includes the CI deploy pipeline end to end against real Cores.
+      - run: cargo test --locked -p rootcx-cli

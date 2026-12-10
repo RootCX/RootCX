@@ -4,14 +4,17 @@ use flate2::write::GzEncoder;
 use std::path::Path;
 use walkdir::WalkDir;
 
-const EXCLUDE: &[&str] = &["node_modules", ".git", ".rootcx", "bun.lock"];
+const EXCLUDE: &[&str] = &["node_modules", ".git", ".rootcx"];
 
+/// Identical content packs to identical bytes, wherever and whenever it was
+/// built, so a release digest identifies what it deploys.
 pub fn pack_dir(root: &Path, rel: &Path) -> Result<Vec<u8>> {
     let full = root.join(rel);
     let encoder = GzEncoder::new(Vec::new(), Compression::default());
     let mut tar = tar::Builder::new(encoder);
+    tar.mode(tar::HeaderMode::Deterministic);
 
-    for entry in WalkDir::new(&full).into_iter().filter_entry(|e| {
+    for entry in WalkDir::new(&full).sort_by_file_name().into_iter().filter_entry(|e| {
         !EXCLUDE.iter().any(|ex| e.file_name().to_string_lossy() == *ex)
     }) {
         let entry = entry?;
@@ -63,18 +66,29 @@ mod tests {
     }
 
     #[test]
-    fn excludes_all_blocklisted_entries() {
+    fn ships_the_lockfile_but_not_local_state() {
         let root = crate::testutil::scratch("archive-excl");
         crate::testutil::touch_with(&root, "backend/index.ts", "keep");
+        crate::testutil::touch_with(&root, "backend/bun.lock", "pins");
         crate::testutil::touch_with(&root, "backend/node_modules/pkg/a.js", "nope");
         crate::testutil::touch_with(&root, "backend/.git/HEAD", "nope");
         crate::testutil::touch_with(&root, "backend/.rootcx/cache", "nope");
-        crate::testutil::touch_with(&root, "backend/bun.lock", "nope");
-        let tar = pack_dir(&root, Path::new("backend")).unwrap();
-        let files = entries(&tar);
-        for bad in ["node_modules", ".git", ".rootcx", "bun.lock"] {
-            assert!(!files.iter().any(|f| f.contains(bad)), "{bad} leaked: {files:?}");
-        }
-        assert!(files.contains("index.ts"));
+        let files = entries(&pack_dir(&root, Path::new("backend")).unwrap());
+        assert_eq!(files, BTreeSet::from(["bun.lock".to_string(), "index.ts".to_string()]));
+    }
+
+    #[test]
+    fn identical_content_packs_to_identical_bytes() {
+        let pack = |tag: &str, order: [&str; 2], mtime: u64| {
+            let root = crate::testutil::scratch(tag);
+            for name in order {
+                crate::testutil::touch_with(&root, &format!("dist/{name}"), name);
+                let file = std::fs::File::options().write(true).open(root.join("dist").join(name)).unwrap();
+                file.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(mtime)).unwrap();
+            }
+            pack_dir(&root, Path::new("dist")).unwrap()
+        };
+        // Different directories, creation order and timestamps: as on two CI runners.
+        assert_eq!(pack("archive-a", ["a.js", "b.js"], 1), pack("archive-b", ["b.js", "a.js"], 2));
     }
 }
