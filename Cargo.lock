@@ -3556,7 +3556,7 @@ dependencies = [
 
 [[package]]
 name = "rootcx-client"
-version = "0.35.0"
+version = "0.36.0"
 dependencies = [
  "reqwest",
  "rootcx-types",
@@ -3567,7 +3567,7 @@ dependencies = [
 
 [[package]]
 name = "rootcx-core"
-version = "0.35.0"
+version = "0.36.0"
 dependencies = [
  "aes-gcm",
  "async-trait",
@@ -3611,7 +3611,7 @@ dependencies = [
 
 [[package]]
 name = "rootcx-platform"
-version = "0.35.0"
+version = "0.36.0"
 dependencies = [
  "libc",
  "thiserror 2.0.18",
@@ -3621,7 +3621,7 @@ dependencies = [
 
 [[package]]
 name = "rootcx-scaffold"
-version = "0.35.0"
+version = "0.36.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -3630,7 +3630,7 @@ dependencies = [
 
 [[package]]
 name = "rootcx-types"
-version = "0.35.0"
+version = "0.36.0"
 dependencies = [
  "serde",
  "serde_json",
