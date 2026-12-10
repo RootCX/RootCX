@@ -52,7 +52,9 @@ The deploy account of `my_app` is `sa+deploy.my_app@localhost`. Its role
 | Permission | Allows |
 | --- | --- |
 | `admin:apps.install:my_app` | Installing and updating the app's manifest |
-| `admin:apps.deploy:my_app` | Uploading the app's backend and frontend |
+| `admin:apps.deploy:my_app` | Uploading the app's backend and frontend, listing its releases |
+
+Rolling back needs both, like a deploy.
 
 Like every installer, the deploy account then becomes the app's administrator
 (`app:my_app:*`): it can read and write the app's data and approve access to it,

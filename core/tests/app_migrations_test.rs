@@ -378,3 +378,75 @@ async fn installs_that_would_lose_stored_values_need_explicit_acceptance() {
     assert!(rows[0].get("notes").is_none(), "the accepted drop was applied: {rows}");
     rt.shutdown().await;
 }
+
+/// A release as `rootcx build` packs it: version `n` answers `n` and serves "v{n}".
+fn release(n: u32, code: bool) -> Vec<u8> {
+    let manifest = json!({"appId": "shop", "name": "shop", "version": format!("1.0.{n}")});
+    rootcx_types::release::Release {
+        manifest: manifest.to_string().into_bytes(),
+        backend: code.then(|| harness::make_tar_gz(&[("index.ts", format!("serve({{rpc: {{ping: () => {n}}}}});").as_bytes())])),
+        frontend: code.then(|| harness::make_tar_gz(&[("index.html", format!("v{n}").as_bytes())])),
+    }
+    .to_bytes()
+    .unwrap()
+}
+
+async fn running(rt: &harness::TestRuntime) -> (serde_json::Value, String) {
+    let (_, ping) = rt.post_json("/api/v1/apps/shop/rpc", &json!({"method": "ping"})).await;
+    let (_, page, _) = rt.get_raw("/apps/shop/").await;
+    (ping, String::from_utf8(page).unwrap())
+}
+
+#[tokio::test]
+async fn a_rollback_runs_the_previous_release_again_from_what_core_kept() {
+    let rt = harness::TestRuntime::boot().await;
+    for n in [1, 2] {
+        let path = format!("/api/v1/apps/shop/releases?ref=v{n}&commit=c{n}");
+        let (status, body) = rt.upload(&path, "rootcx-release.tar", "application/x-tar", &release(n, true)).await;
+        assert_eq!(status, 200, "release {n}: {body}");
+    }
+    assert_eq!(running(&rt).await, (json!(2), "v2".into()));
+
+    let (status, body) = rt.post_json("/api/v1/apps/shop/releases/rollback", &json!({})).await;
+    assert_eq!((status.as_u16(), body["ref"].clone(), body["commit"].clone()), (200, json!("v1"), json!("c1")), "{body}");
+    assert_eq!(running(&rt).await, (json!(1), "v1".into()), "backend and frontend of release 1 run again");
+
+    let (_, history) = rt.get_json("/api/v1/apps/shop/releases").await;
+    let refs: Vec<_> = history.as_array().unwrap().iter().map(|r| (r["ref"].clone(), r["active"].clone())).collect();
+    assert_eq!(refs, [(json!("v1"), json!(true)), (json!("v2"), json!(false))]);
+    rt.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_release_without_a_backend_or_a_frontend_removes_the_ones_in_place() {
+    let rt = harness::TestRuntime::boot().await;
+    for (n, code) in [(1, true), (2, false)] {
+        let (status, body) = rt.upload("/api/v1/apps/shop/releases", "r.tar", "application/x-tar", &release(n, code)).await;
+        assert_eq!(status, 200, "release {n}: {body}");
+    }
+    let (rpc, _) = rt.post_json("/api/v1/apps/shop/rpc", &json!({"method": "ping"})).await;
+    let (page, _, _) = rt.get_raw("/apps/shop/").await;
+    assert!(!rpc.is_success() && !page.is_success(), "release 2 runs no code: rpc {rpc}, page {page}");
+    rt.shutdown().await;
+}
+
+#[tokio::test]
+async fn core_keeps_the_ten_most_recent_releases_of_an_app() {
+    let rt = harness::TestRuntime::boot().await;
+    let deploy = async |n| {
+        let (status, body) = rt.upload("/api/v1/apps/shop/releases", "r.tar", "application/x-tar", &release(n, false)).await;
+        assert_eq!(status, 200, "release {n}: {body}");
+    };
+    deploy(1).await;
+    let (status, body) = rt.post_json("/api/v1/apps/shop/releases/rollback", &json!({})).await;
+    assert_eq!(status, 409, "a first release has nothing to roll back to: {body}");
+
+    for n in 2..=12 {
+        deploy(n).await;
+    }
+    let (_, history) = rt.get_json("/api/v1/apps/shop/releases").await;
+    assert_eq!(history.as_array().unwrap().len(), 10, "{history}");
+    let kept = std::fs::read_dir(rt.runtime.data_dir().join("releases/shop")).unwrap().count();
+    assert_eq!(kept, 10, "a pruned release leaves no file behind");
+    rt.shutdown().await;
+}

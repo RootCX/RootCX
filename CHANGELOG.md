@@ -17,6 +17,16 @@ Releases marked **Breaking** need the matching guide in
 - `rootcx diff` (CLI) lists what a change does to the data contract, from Git
   alone, and fails when it can lose stored values. The pipelines from
   `rootcx ci` run it on every pull request. See [docs/ci.md](docs/ci.md).
+- Core keeps the last 10 releases of each app, with their commit and ref.
+  `POST /api/v1/apps/{app}/releases` applies a release built by `rootcx build`
+  in one request, `GET` lists the kept releases and `POST .../releases/rollback`
+  runs the previous one again without rebuilding. A release is the whole app:
+  one without a backend or a frontend removes the one in place. Releases of an
+  app apply one at a time. Rolling back needs the same permissions as deploying
+  and goes through the same data guard.
+- `rootcx releases` and `rootcx rollback` (CLI). `rootcx deploy` records each
+  release with the commit and ref of the CI run, and deploys step by step to
+  an older Core. The pipelines from `rootcx ci` gain a rollback switch.
 
 ## 0.35.0 - 2026-12-10
 

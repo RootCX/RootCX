@@ -3634,6 +3634,8 @@ version = "0.35.0"
 dependencies = [
  "serde",
  "serde_json",
+ "sha2",
+ "tar",
 ]
 
 [[package]]

@@ -5,6 +5,7 @@
 mod common;
 
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde_json::json;
 use tokio::process::Command;
@@ -105,10 +106,34 @@ async fn a_deploy_that_drops_stored_values_goes_through_only_when_the_pipeline_a
     rootcx(job.path(), job.path(), &["deploy"], &with("ROOTCX_ACCEPT_DATA_LOSS", "true")).await;
 }
 
+#[tokio::test]
+async fn a_rollback_returns_the_app_to_the_release_it_ran_before() {
+    let core = common::boot_core().await;
+    let key = deploy_key(&core, "shop").await;
+    let job = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(job.path().join("backend")).unwrap();
+    std::fs::write(job.path().join("manifest.json"), json!({"appId": "shop", "name": "Shop"}).to_string()).unwrap();
+    for version in ["v1", "v2"] {
+        let code = format!("serve({{rpc: {{ping: () => '{version}'}}}});");
+        std::fs::write(job.path().join("backend/index.ts"), code).unwrap();
+        let tagged = [key.clone(), vec![("GITHUB_REF_NAME".to_string(), version.to_string())]].concat();
+        rootcx(job.path(), job.path(), &["deploy"], &tagged).await;
+    }
+    assert_eq!(rpc(&core, "shop", "ping").await, (200, json!("v2")));
+
+    rootcx(job.path(), job.path(), &["rollback", "shop"], &key).await;
+    assert_eq!(rpc(&core, "shop", "ping").await, (200, json!("v1")), "N-1 runs again");
+    let releases = rootcx(job.path(), job.path(), &["releases", "shop"], &key).await;
+    let active: Vec<&str> = releases.lines().filter(|l| l.starts_with('*')).collect();
+    assert!(active.len() == 1 && active[0].contains("(v1)"), "v1 is the active release:\n{releases}");
+}
+
+static CALLS: AtomicUsize = AtomicUsize::new(0);
+
 async fn rpc(core: &common::TestCore, app: &str, method: &str) -> (u16, serde_json::Value) {
     let resp = reqwest::Client::new()
         .post(format!("{}/api/v1/apps/{app}/rpc", core.base_url))
-        .bearer_auth(core.token(&format!("{method}@test.local"), true).await)
+        .bearer_auth(core.token(&format!("{method}-{}@test.local", CALLS.fetch_add(1, Ordering::Relaxed)), true).await)
         .json(&json!({"method": method}))
         .send()
         .await
