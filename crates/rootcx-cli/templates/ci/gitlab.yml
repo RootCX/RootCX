@@ -5,6 +5,10 @@
 # The build job holds no secret. Each deploy job uploads that release unchanged
 # with the deploy key of its environment's Core: CI/CD variables ROOTCX_URL,
 # ROOTCX_CLIENT_ID and ROOTCX_CLIENT_SECRET scoped to it (masked, protected).
+# Merge requests run `rootcx diff`, which fails when the change can drop or
+# convert stored values, unless the merge request has the accept-data-loss label.
+# A deploy that would lose stored values fails as well: run a new pipeline on the
+# same ref with the variable ROOTCX_ACCEPT_DATA_LOSS=true.
 # Guide: https://github.com/RootCX/RootCX/blob/main/docs/ci.md
 
 .rootcx:
@@ -17,6 +21,20 @@
     - sha256sum --check --ignore-missing SHA256SUMS
     - tar -xzf rootcx-x86_64-unknown-linux-gnu.tar.gz -C /usr/local/bin
     - cd "$CI_PROJECT_DIR"
+
+rootcx-diff:
+  extends: .rootcx
+  image: buildpack-deps:bookworm-scm
+  stage: test
+  variables:
+    GIT_DEPTH: 0
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event" && $CI_MERGE_REQUEST_LABELS =~ /(^|,)accept-data-loss(,|$)/
+      variables:
+        ROOTCX_ACCEPT_DATA_LOSS: "true"
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+  script:
+    - rootcx diff "$CI_MERGE_REQUEST_DIFF_BASE_SHA"
 
 rootcx-build:
   extends: .rootcx

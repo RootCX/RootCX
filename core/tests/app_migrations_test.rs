@@ -326,3 +326,55 @@ async fn unreadable_migration_directory_or_history_fails_closed() {
     );
     rt.shutdown().await;
 }
+
+#[tokio::test]
+async fn installs_that_would_lose_stored_values_need_explicit_acceptance() {
+    let rt = harness::TestRuntime::boot().await;
+    let manifest = |fields: serde_json::Value| {
+        json!({ "appId": "guard", "name": "guard", "version": "1.0.0",
+                "dataContract": [{ "entityName": "items", "fields": fields }] })
+    };
+    rt.install_manifest(&manifest(json!([
+        { "name": "name", "type": "text", "required": true },
+        { "name": "notes", "type": "text" },
+        { "name": "score", "type": "text" },
+        { "name": "spare", "type": "text" },
+    ])))
+    .await;
+    rt.create("guard", "items", &json!({ "name": "a", "notes": "keep me", "score": "high" })).await;
+
+    for (label, fields) in [
+        ("dropping a column that holds values", json!([
+            { "name": "name", "type": "text", "required": true },
+            { "name": "score", "type": "text" },
+            { "name": "spare", "type": "text" },
+        ])),
+        ("converting a column that holds values", json!([
+            { "name": "name", "type": "text", "required": true },
+            { "name": "notes", "type": "text" },
+            { "name": "score", "type": "number" },
+            { "name": "spare", "type": "text" },
+        ])),
+    ] {
+        let (status, body) = rt.post_json("/api/v1/apps", &manifest(fields)).await;
+        assert_eq!(status, 409, "{label}: {body}");
+    }
+    let (_, rows) = rt.get_json("/api/v1/apps/guard/collections/items").await;
+    assert_eq!((rows[0]["notes"].as_str(), rows[0]["score"].as_str()), (Some("keep me"), Some("high")), "a refused install changed nothing");
+
+    // An empty column holds nothing to lose.
+    rt.install_manifest(&manifest(json!([
+        { "name": "name", "type": "text", "required": true },
+        { "name": "notes", "type": "text" },
+        { "name": "score", "type": "text" },
+    ])))
+    .await;
+
+    let (status, body) = rt
+        .post_json("/api/v1/apps?acceptDataLoss=true", &manifest(json!([{ "name": "name", "type": "text", "required": true }])))
+        .await;
+    assert_eq!(status, 200, "an accepted loss installs: {body}");
+    let (_, rows) = rt.get_json("/api/v1/apps/guard/collections/items").await;
+    assert!(rows[0].get("notes").is_none(), "the accepted drop was applied: {rows}");
+    rt.shutdown().await;
+}

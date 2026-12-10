@@ -267,6 +267,46 @@ async fn apply_ddl(pool: &PgPool, statements: &[String]) -> Result<(), RuntimeEr
     Ok(())
 }
 
+/// Columns that installing `entities` would drop or convert while they still
+/// hold values, as `entity.column` descriptions. Empty columns lose nothing.
+pub async fn data_loss(
+    pool: &PgPool,
+    app_id: &str,
+    entities: &[EntityContract],
+    pk_types: &HashMap<String, String>,
+) -> Result<Vec<String>, RuntimeError> {
+    let mut lost = Vec::new();
+    for entity in entities {
+        let db_columns = introspect_table(pool, app_id, &entity.entity_name).await?;
+        if db_columns.is_empty() {
+            continue;
+        }
+        let diff = compute_diff(app_id, &entity.entity_name, &db_columns, &entity.fields, pk_types);
+        for change in &diff.changes {
+            let (column, effect) = match change {
+                ColumnDiff::Drop { column_name } => (column_name, "dropped".to_string()),
+                ColumnDiff::AlterType { column_name, from_type, to_type } => {
+                    (column_name, format!("converted from {from_type} to {to_type}"))
+                }
+                _ => continue,
+            };
+            let holds_values: bool = sqlx::query_scalar(&format!(
+                "SELECT EXISTS (SELECT 1 FROM {}.{} WHERE {} IS NOT NULL)",
+                quote_ident(app_id),
+                quote_ident(&entity.entity_name),
+                quote_ident(column),
+            ))
+            .fetch_one(pool)
+            .await
+            .map_err(RuntimeError::Schema)?;
+            if holds_values {
+                lost.push(format!("{}.{column} holds values that would be {effect}", entity.entity_name));
+            }
+        }
+    }
+    Ok(lost)
+}
+
 pub async fn sync_schema(
     pool: &PgPool,
     app_id: &str,

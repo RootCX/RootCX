@@ -105,6 +105,34 @@ environment.
 rootcx deploy rootcx-release.tar
 ```
 
+On pull requests, check the change against its base commit with a full clone:
+
+```sh
+rootcx diff "$BASE_COMMIT"
+```
+
+## Changes that lose data
+
+Removing a field from the manifest drops its column, and changing a field's
+type converts its values. Both can lose data, so neither happens silently.
+
+- **In review.** On every pull request or merge request, `rootcx diff` lists
+  what the change does to the data contract and fails when it drops or converts
+  a column. It reads only Git, so it needs no key, and it cannot see the data, so
+  it counts every such column. Make this job a required check to block merging.
+  When the loss is intended, add the `accept-data-loss` label. On GitLab, run
+  the pipeline again after labeling.
+- **At deploy.** Core refuses to drop or convert a column that holds values, and
+  changes nothing. The deploy job fails with the columns at stake. Each
+  environment holds its own data, so each deploy is accepted on its own. On
+  GitHub, run the workflow on the same ref from **Actions → Deploy → Run
+  workflow** with **Accept data loss** checked. On GitLab, run a new pipeline
+  on the same ref with the variable `ROOTCX_ACCEPT_DATA_LOSS=true`.
+
+Removing a whole entity keeps its table and data. Locally, `rootcx diff`
+compares the working tree with `HEAD`, or with any ref you pass, and both
+commands take `--accept-data-loss`.
+
 ## What a CI deploy guarantees
 
 - **One release for every environment.** The same commit builds the same
@@ -118,6 +146,8 @@ rootcx deploy rootcx-release.tar
 - **No secret where project code runs.** The build job, which runs the
   dependencies and the frontend build, holds no key. The deploy job holds the
   key but only uploads the release.
+- **No silent data loss.** A deploy drops or converts columns that hold values
+  only when the run accepts it explicitly.
 - **One deploy at a time.** Each environment runs one deploy at a time, through
   GitHub concurrency or a GitLab resource group.
 

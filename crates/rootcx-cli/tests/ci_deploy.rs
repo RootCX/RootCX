@@ -1,5 +1,6 @@
-//! The generated pipelines in one test: a build with no credentials, then the
-//! same release promoted to two Cores with their own deploy keys.
+//! The generated pipelines against real Cores: a build with no credentials,
+//! the same release promoted with each environment's deploy key, and data loss
+//! accepted only explicitly.
 
 mod common;
 
@@ -10,7 +11,13 @@ use tokio::process::Command;
 
 /// Runs the rootcx binary like a CI job: isolated HOME, no inherited ROOTCX_* variables.
 async fn rootcx(home: &Path, cwd: &Path, args: &[&str], env: &[(String, String)]) -> String {
-    let out = Command::new(env!("CARGO_BIN_EXE_rootcx"))
+    let out = run_rootcx(home, cwd, args, env).await;
+    assert!(out.status.success(), "rootcx {args:?} failed:\n{}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8(out.stdout).unwrap()
+}
+
+async fn run_rootcx(home: &Path, cwd: &Path, args: &[&str], env: &[(String, String)]) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_rootcx"))
         .args(args)
         .current_dir(cwd)
         .env_clear()
@@ -21,9 +28,7 @@ async fn rootcx(home: &Path, cwd: &Path, args: &[&str], env: &[(String, String)]
         .envs(env.iter().cloned())
         .output()
         .await
-        .unwrap();
-    assert!(out.status.success(), "rootcx {args:?} failed:\n{}", String::from_utf8_lossy(&out.stderr));
-    String::from_utf8(out.stdout).unwrap()
+        .unwrap()
 }
 
 /// What `rootcx apps deploy-key create` prints, as the job's environment.
@@ -67,6 +72,37 @@ async fn one_release_built_without_credentials_deploys_unchanged_to_every_enviro
         let (status, body) = rpc(core, "shop", "ping").await;
         assert_eq!((status, body), (200, json!("released")), "{} must run the release", core.base_url);
     }
+}
+
+#[tokio::test]
+async fn a_deploy_that_drops_stored_values_goes_through_only_when_the_pipeline_accepts_it() {
+    let core = common::boot_core().await;
+    let key = deploy_key(&core, "shop").await;
+    let job = tempfile::tempdir().unwrap();
+    let manifest = |fields: serde_json::Value| {
+        let m = json!({"appId": "shop", "name": "Shop", "dataContract": [{"entityName": "items", "fields": fields}]});
+        std::fs::write(job.path().join("manifest.json"), m.to_string()).unwrap();
+    };
+    let with = |name: &str, value: &str| [key.clone(), vec![(name.to_string(), value.to_string())]].concat();
+
+    manifest(json!([{"name": "title", "type": "text"}, {"name": "notes", "type": "text"}]));
+    rootcx(job.path(), job.path(), &["deploy"], &key).await;
+    let created = reqwest::Client::new()
+        .post(format!("{}/api/v1/apps/shop/collections/items", core.base_url))
+        .bearer_auth(core.token("writer@test.local", true).await)
+        .json(&json!({"title": "a", "notes": "keep me"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(created.status(), 201);
+
+    manifest(json!([{"name": "title", "type": "text"}]));
+    // What a pipeline renders for an unchecked "accept data loss" input.
+    let refused = run_rootcx(job.path(), job.path(), &["deploy"], &with("ROOTCX_ACCEPT_DATA_LOSS", "false")).await;
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(!refused.status.success() && stderr.contains("items.notes"), "the loss must fail the job:\n{stderr}");
+
+    rootcx(job.path(), job.path(), &["deploy"], &with("ROOTCX_ACCEPT_DATA_LOSS", "true")).await;
 }
 
 async fn rpc(core: &common::TestCore, app: &str, method: &str) -> (u16, serde_json::Value) {

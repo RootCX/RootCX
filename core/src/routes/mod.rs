@@ -183,9 +183,17 @@ pub async fn get_status(
     Ok(Json(rt.status()))
 }
 
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstallParams {
+    #[serde(default)]
+    accept_data_loss: bool,
+}
+
 pub async fn install_app(
     identity: Identity,
     axum::extract::State(rt): axum::extract::State<SharedRuntime>,
+    axum::extract::Query(params): axum::extract::Query<InstallParams>,
     Json(manifest): Json<AppManifest>,
 ) -> Result<Json<JsonValue>, ApiError> {
     let (pool, secrets) = pool_and_secrets(&rt);
@@ -197,7 +205,9 @@ pub async fn install_app(
         }
     }
     crate::builder::guard_external_mutation(&rt, &manifest.app_id).await?;
-    crate::manifest::install_app(&pool, &manifest, rt.extensions(), identity.user_id, &secrets).await?;
+    use crate::manifest::DataLoss;
+    let data_loss = if params.accept_data_loss { DataLoss::Accept } else { DataLoss::Refuse };
+    crate::manifest::install_app(&pool, &manifest, rt.extensions(), identity.user_id, &secrets, data_loss).await?;
     Ok(Json(json!({ "message": format!("app '{}' installed", manifest.app_id) })))
 }
 

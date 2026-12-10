@@ -456,7 +456,10 @@ async fn wide_projections_exclude_migration_columns_with_or_without_sensitive_fi
                 field["sensitive"] = json!(sensitive);
             }
         }
-        rt.install_manifest(&declaration).await;
+        // The manifest does not declare the column, so installing it drops the
+        // column and its values: that loss has to be accepted.
+        let (status, body) = rt.post_json("/api/v1/apps?acceptDataLoss=true", &declaration).await;
+        assert_eq!(status, StatusCode::OK, "sensitive={sensitive}: {body}");
         let (status, http) = rt
             .request_as(Method::GET, &format!("{COLLECTION}/{id}"), &token, None)
             .await;

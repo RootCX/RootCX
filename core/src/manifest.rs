@@ -9,7 +9,7 @@ use crate::data_types::{FieldType, FieldTypes, field_types, sql_default, system_
 use crate::extensions::RuntimeExtension;
 use rootcx_types::{AppManifest, EntityContract};
 
-pub const SYSTEM_FIELDS: &[&str] = &["id", "created_at", "updated_at"];
+pub use rootcx_types::SYSTEM_FIELDS;
 
 #[inline]
 pub fn is_system_field(name: &str) -> bool {
@@ -32,18 +32,36 @@ fn same_governance_contract(previous: &serde_json::Value, next: &serde_json::Val
     contract(previous) == contract(next)
 }
 
+/// Whether an install may drop or convert columns that still hold values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DataLoss {
+    Refuse,
+    Accept,
+}
+
 pub async fn install_app(
     pool: &PgPool,
     manifest: &AppManifest,
     extensions: &[Box<dyn RuntimeExtension>],
     installed_by: Uuid,
     secrets: &crate::secrets::SecretManager,
+    data_loss: DataLoss,
 ) -> Result<(), RuntimeError> {
     validate_manifest(manifest)?;
     let app_id = &manifest.app_id;
     let manifest_json = serde_json::to_value(manifest)
         .map_err(|e| RuntimeError::Schema(sqlx::Error::Protocol(e.to_string().into())))?;
     let mut lifecycle = crate::governance::cross_app::lock_app_lifecycle(pool, app_id).await?;
+    if data_loss == DataLoss::Refuse {
+        let pk_types = build_pk_type_map(&manifest.data_contract);
+        let lost = crate::schema_sync::data_loss(pool, app_id, &manifest.data_contract, &pk_types).await?;
+        if !lost.is_empty() {
+            return Err(RuntimeError::Conflict(format!(
+                "installing this manifest would lose data: {}. Accept the loss explicitly to install it",
+                lost.join("; ")
+            )));
+        }
+    }
     // Before anything is revoked or rotated: rows that violate a new rule refuse
     // the install while the current installation keeps running.
     crate::rules::preflight(pool, app_id, &manifest.data_contract).await?;
