@@ -238,6 +238,27 @@ async fn deploy_installs_dependencies_without_running_package_scripts() {
 }
 
 #[tokio::test]
+async fn packaged_dependencies_survive_backend_activation() {
+    let rt = harness::TestRuntime::boot().await;
+    rt.install("packaged", "records").await;
+    // Registry and tarball dependencies go through Bun's package cache.
+    let probe = harness::make_tar_gz(&[
+        ("package/package.json", br#"{"name":"packaged-probe","version":"1.0.0","main":"index.js"}"#),
+        ("package/index.js", b"export const value = 'packaged';"),
+    ]);
+    let archive = harness::make_tar_gz(&[
+        ("index.ts", b"import { value } from 'packaged-probe'; serve({rpc: {ping: () => value}});"),
+        ("package.json", br#"{"name":"packaged","version":"1.0.0","dependencies":{"packaged-probe":"file:./probe.tgz"}}"#),
+        ("probe.tgz", &probe),
+    ]);
+    let (status, body) = rt.deploy("packaged", &archive).await;
+    assert_eq!(status, 200, "{body}");
+    let (status, body) = rt.post_json("/api/v1/apps/packaged/rpc", &json!({"method": "ping"})).await;
+    assert_eq!((status.as_u16(), body), (200, json!("packaged")));
+    rt.shutdown().await;
+}
+
+#[tokio::test]
 async fn unreadable_migration_directory_or_history_fails_closed() {
     let rt = harness::TestRuntime::boot().await;
     rt.install("crm", "contacts").await;
