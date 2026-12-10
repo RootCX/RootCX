@@ -53,6 +53,11 @@ pub async fn serve(runtime: SharedRuntime, port: u16) -> Result<(), std::io::Err
             "/api/v1/apps/{app_id}/frontend",
             post(routes::deploy_frontend).layer(DefaultBodyLimit::max(MAX_UPLOAD_BYTES)),
         )
+        .route(
+            "/api/v1/apps/{app_id}/releases",
+            get(routes::list_releases).post(routes::deploy_release).layer(DefaultBodyLimit::max(MAX_UPLOAD_BYTES)),
+        )
+        .route("/api/v1/apps/{app_id}/releases/rollback", post(routes::rollback_release))
         .route("/apps/{app_id}", get(routes::serve_frontend_root))
         .route("/apps/{app_id}/", get(routes::serve_frontend_root))
         .route("/apps/{app_id}/{*path}", get(routes::serve_frontend))

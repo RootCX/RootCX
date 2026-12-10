@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use rootcx_types::release::ReleaseInfo;
 use rootcx_types::{AppManifest, InstalledApp, OsStatus, SchemaVerification};
 use serde_json::Value as JsonValue;
 
@@ -197,6 +198,39 @@ impl RuntimeClient {
     pub async fn verify_schema(&self, manifest: &AppManifest) -> Result<SchemaVerification, ClientError> {
         let resp = self.authed(self.client.post(self.api("/apps/schema/verify"))).json(manifest).send().await?;
         check_response(resp).await?.json().await.map_err(Into::into)
+    }
+
+    /// Applies a release built by `rootcx build` in one request; Core keeps it
+    /// for a rollback. `commit` and `git_ref` say what Git holds it.
+    pub async fn deploy_release(
+        &self,
+        app_id: &str,
+        release: Vec<u8>,
+        accept_data_loss: bool,
+        commit: Option<&str>,
+        git_ref: Option<&str>,
+    ) -> Result<ReleaseInfo, ClientError> {
+        let part = reqwest::multipart::Part::bytes(release).mime_str("application/x-tar").map_err(ClientError::Http)?;
+        let mut query = vec![("commit", commit), ("ref", git_ref)];
+        query.push(("acceptDataLoss", accept_data_loss.then_some("true")));
+        let query: Vec<_> = query.into_iter().filter_map(|(k, v)| v.map(|v| (k, v))).collect();
+        let req = self.client.post(self.api(&format!("/apps/{app_id}/releases"))).query(&query);
+        let resp = self.authed(req).multipart(reqwest::multipart::Form::new().part("archive", part)).send().await?;
+        check_response(resp).await?.json().await.map_err(Into::into)
+    }
+
+    pub async fn list_releases(&self, app_id: &str) -> Result<Vec<ReleaseInfo>, ClientError> {
+        let resp = self.authed(self.client.get(self.api(&format!("/apps/{app_id}/releases")))).send().await?;
+        check_response(resp).await?.json().await.map_err(Into::into)
+    }
+
+    /// Applies again the release that was active before the current one.
+    pub async fn rollback_release(&self, app_id: &str, accept_data_loss: bool) -> Result<ReleaseInfo, ClientError> {
+        let mut req = self.client.post(self.api(&format!("/apps/{app_id}/releases/rollback")));
+        if accept_data_loss {
+            req = req.query(&[("acceptDataLoss", "true")]);
+        }
+        check_response(self.authed(req).send().await?).await?.json().await.map_err(Into::into)
     }
 
     pub async fn deploy_app(&self, app_id: &str, archive: Vec<u8>) -> Result<String, ClientError> {

@@ -1,4 +1,4 @@
-# Deploys this app to RootCX from Git with rootcx {version}:
+# Deploys {app_id} to RootCX from Git with rootcx {version}:
 #   push to the default branch  -> dev
 #   tag v1.2.0-rc.1             -> staging
 #   tag v1.2.0                  -> production
@@ -9,6 +9,8 @@
 # convert stored values, unless the merge request has the accept-data-loss label.
 # A deploy that would lose stored values fails as well: run a new pipeline on the
 # same ref with the variable ROOTCX_ACCEPT_DATA_LOSS=true.
+# To roll an environment back to its previous release, run a new pipeline on a
+# ref that deploys to it with the variable ROOTCX_ROLLBACK=true: nothing is rebuilt.
 # Guide: https://github.com/RootCX/RootCX/blob/main/docs/ci.md
 
 .rootcx:
@@ -40,6 +42,8 @@ rootcx-build:
   extends: .rootcx
   stage: build
   rules:
+    - if: $ROOTCX_ROLLBACK == "true"
+      when: never
     - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
     - if: $CI_COMMIT_TAG =~ /^v/
   script:
@@ -50,11 +54,13 @@ rootcx-build:
 .rootcx-deploy:
   extends: .rootcx
   stage: deploy
-  needs: [rootcx-build]
+  needs:
+    - job: rootcx-build
+      optional: true
   variables:
     GIT_STRATEGY: none
   script:
-    - rootcx deploy rootcx-release.tar
+    - if [ "$ROOTCX_ROLLBACK" = true ]; then rootcx rollback {app_id}; else rootcx deploy rootcx-release.tar; fi
 
 rootcx-dev:
   extends: .rootcx-deploy

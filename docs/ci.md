@@ -13,7 +13,8 @@ a laptop.
 
 To promote, tag the commit that staging validated: it builds the same release,
 byte for byte, so production runs what staging tested. To redeploy a ref, run
-the pipeline again on it.
+the pipeline again on it. To go back to the previous release, see
+[Roll back](#roll-back).
 
 ## 1. Create one deploy key per environment
 
@@ -133,6 +134,25 @@ Removing a whole entity keeps its table and data. Locally, `rootcx diff`
 compares the working tree with `HEAD`, or with any ref you pass, and both
 commands take `--accept-data-loss`.
 
+## Roll back
+
+Each Core keeps the last 10 releases it ran for an app, with the commit and the
+ref they came from. A rollback runs the release that was active before the
+current one again, from that copy: nothing is rebuilt. A release is the whole
+app, so a release without a backend or a frontend removes the one in place.
+
+- **GitHub.** From **Actions → Deploy → Run workflow**, pick the ref of the
+  environment, such as the release tag for production, and check **Roll back**.
+- **GitLab.** Run a new pipeline on that ref with the variable
+  `ROOTCX_ROLLBACK=true`.
+- **Anywhere.** `rootcx releases <app>` lists what the Core keeps, newest first,
+  and `rootcx rollback <app>` runs the previous one again.
+
+A rollback goes through the same data guard as a deploy: if the previous
+release would drop or convert a column that now holds values, it needs
+`--accept-data-loss` too. A second rollback returns to the release you rolled
+back from. The next push or tag deploys from Git again.
+
 ## What a CI deploy guarantees
 
 - **One release for every environment.** The same commit builds the same
@@ -148,6 +168,8 @@ commands take `--accept-data-loss`.
   key but only uploads the release.
 - **No silent data loss.** A deploy drops or converts columns that hold values
   only when the run accepts it explicitly.
+- **A way back.** The previous release runs again in one step, as it was
+  built.
 - **One deploy at a time.** Each environment runs one deploy at a time, through
   GitHub concurrency or a GitLab resource group.
 

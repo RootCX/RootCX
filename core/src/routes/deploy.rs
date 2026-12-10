@@ -12,7 +12,7 @@ use super::SharedRuntime;
 use crate::api_error::ApiError;
 use crate::auth::identity::Identity;
 
-async fn read_archive(multipart: &mut Multipart) -> Result<Vec<u8>, ApiError> {
+pub(crate) async fn read_archive(multipart: &mut Multipart) -> Result<Vec<u8>, ApiError> {
     let mut field = multipart
         .next_field()
         .await
@@ -245,13 +245,17 @@ pub async fn deploy_frontend(
     crate::governance::authority::require_app_perm(rt.pool(), identity.user_id, "admin:apps.deploy", &app_id).await?;
     crate::builder::guard_external_mutation(&rt, &app_id).await?;
 
-    let frontend_dir = rt.data_dir().join("frontends").join(&app_id);
     let bytes = read_archive(&mut multipart).await?;
-    extract_to(bytes, &frontend_dir).await?;
-
-    info!(app_id = %app_id, dir = %frontend_dir.display(), "frontend deployed");
-    crate::extensions::onboarding::record_first_app(rt.pool(), identity.user_id, &app_id).await?;
+    deploy_frontend_archive(&rt, &app_id, identity.user_id, bytes).await?;
     Ok(Json(json!({ "message": format!("frontend for '{app_id}' deployed"), "url": format!("/apps/{app_id}/") })))
+}
+
+pub(crate) async fn deploy_frontend_archive(rt: &SharedRuntime, app_id: &str, user_id: uuid::Uuid, bytes: Vec<u8>) -> Result<(), ApiError> {
+    let frontend_dir = rt.data_dir().join("frontends").join(app_id);
+    extract_to(bytes, &frontend_dir).await?;
+    info!(app_id = %app_id, dir = %frontend_dir.display(), "frontend deployed");
+    crate::extensions::onboarding::record_first_app(rt.pool(), user_id, app_id).await?;
+    Ok(())
 }
 
 pub fn list_frontends(data_dir: &Path) -> std::collections::HashSet<String> {

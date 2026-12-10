@@ -3,8 +3,8 @@ use std::path::Path;
 use anyhow::{Context, Result, bail};
 use rootcx_client::{ClientError, RuntimeClient};
 use rootcx_types::AppManifest;
+use rootcx_types::release::{self, Release};
 
-use crate::release::{self, Release};
 use crate::{archive, bun, session};
 
 /// Deploys a release built by `rootcx build`, or builds the current project first.
@@ -66,14 +66,24 @@ pub async fn build(dir: &Path) -> Result<Release> {
 pub async fn upload(client: &RuntimeClient, release: Release, accept_data_loss: bool) -> Result<()> {
     let manifest = release.manifest()?;
     let app_id = &manifest.app_id;
-    println!("→ deploying {app_id} {}", release::digest(&release.to_bytes()?));
-    match client.install_app(&manifest, accept_data_loss).await {
-        Err(ClientError::Api { status: 409, message }) if message.contains("would lose data") => {
-            bail!("{message}\nIf this loss is intended, deploy with --accept-data-loss (ROOTCX_ACCEPT_DATA_LOSS=true in CI)")
-        }
-        result => result.context("install_app failed")?,
-    };
+    let bytes = release.to_bytes()?;
+    println!("→ deploying {app_id} {}", release::digest(&bytes));
+    // A Core older than releases answers 404 here. Ask before uploading:
+    // behind a proxy, its early 404 to an upload can come back as a 502.
+    if let Err(ClientError::Api { status: 404, .. }) = client.list_releases(app_id).await {
+        upload_steps(client, &manifest, release, accept_data_loss).await?;
+    } else {
+        let (commit, git_ref) = ci_source();
+        let deploy = client.deploy_release(app_id, bytes, accept_data_loss, commit.as_deref(), git_ref.as_deref());
+        deploy.await.map_err(explain)?;
+    }
+    println!("✓ deployed {app_id}");
+    Ok(())
+}
 
+async fn upload_steps(client: &RuntimeClient, manifest: &AppManifest, release: Release, accept_data_loss: bool) -> Result<()> {
+    let app_id = &manifest.app_id;
+    client.install_app(manifest, accept_data_loss).await.map_err(explain)?;
     // Core restarts the worker as part of a backend deploy.
     if let Some(tar) = release.backend {
         println!("→ uploading backend ({} bytes)", tar.len());
@@ -83,9 +93,23 @@ pub async fn upload(client: &RuntimeClient, release: Release, accept_data_loss: 
         println!("→ uploading frontend ({} bytes)", tar.len());
         client.deploy_frontend(app_id, tar).await.context("deploy_frontend failed")?;
     }
-
-    println!("✓ deployed {app_id}");
     Ok(())
+}
+
+/// Says how to accept a data loss Core refused.
+pub fn explain(error: ClientError) -> anyhow::Error {
+    match error {
+        ClientError::Api { status: 409, message } if message.contains("would lose data") => anyhow::anyhow!(
+            "{message}\nIf this loss is intended, run again with --accept-data-loss (ROOTCX_ACCEPT_DATA_LOSS=true in CI)"
+        ),
+        other => anyhow::Error::new(other).context("deploy failed"),
+    }
+}
+
+/// The commit and ref a pipeline deploys, as GitHub Actions and GitLab CI expose them.
+fn ci_source() -> (Option<String>, Option<String>) {
+    let first = |names: [&str; 2]| names.into_iter().find_map(|n| std::env::var(n).ok().filter(|v| !v.is_empty()));
+    (first(["GITHUB_SHA", "CI_COMMIT_SHA"]), first(["GITHUB_REF_NAME", "CI_COMMIT_REF_NAME"]))
 }
 
 /// In CI, dependencies come only from the committed lockfile, so every

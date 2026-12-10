@@ -1,4 +1,4 @@
-# Deploys this app to RootCX from Git with rootcx {version}:
+# Deploys {app_id} to RootCX from Git with rootcx {version}:
 #   push to main     -> dev
 #   tag v1.2.0-rc.1  -> staging
 #   tag v1.2.0       -> production
@@ -10,6 +10,8 @@
 # convert stored values, unless the pull request has the accept-data-loss label.
 # A deploy that would lose stored values fails as well: run this workflow again
 # on the same ref with "Accept data loss" checked.
+# To roll an environment back to its previous release, run this workflow on a
+# ref that deploys to it with "Roll back" checked: nothing is rebuilt.
 # Guide: https://github.com/RootCX/RootCX/blob/main/docs/ci.md
 name: Deploy
 
@@ -23,6 +25,10 @@ on:
     inputs:
       accept-data-loss:
         description: Accept data loss (dropped or converted columns that hold values)
+        type: boolean
+        default: false
+      rollback:
+        description: Roll back to the previous release instead of deploying this ref
         type: boolean
         default: false
 
@@ -54,7 +60,7 @@ jobs:
           ROOTCX_ACCEPT_DATA_LOSS: ${{ contains(github.event.pull_request.labels.*.name, 'accept-data-loss') }}
 
   build:
-    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
+    if: ${{ !inputs.rollback && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -91,6 +97,26 @@ jobs:
           tar -xzf rootcx-x86_64-unknown-linux-gnu.tar.gz
           echo "$PWD" >> "$GITHUB_PATH"
       - run: rootcx deploy rootcx-release.tar
+        env:
+          ROOTCX_URL: ${{ secrets.ROOTCX_URL }}
+          ROOTCX_CLIENT_ID: ${{ secrets.ROOTCX_CLIENT_ID }}
+          ROOTCX_CLIENT_SECRET: ${{ secrets.ROOTCX_CLIENT_SECRET }}
+          ROOTCX_ACCEPT_DATA_LOSS: ${{ inputs.accept-data-loss }}
+
+  rollback:
+    if: ${{ inputs.rollback && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) }}
+    runs-on: ubuntu-latest
+    environment: ${{ github.ref_type == 'branch' && 'dev' || contains(github.ref_name, '-') && 'staging' || 'production' }}
+    concurrency: rootcx-${{ github.ref_type == 'branch' && 'dev' || contains(github.ref_name, '-') && 'staging' || 'production' }}
+    steps:
+      - name: Install rootcx {version}
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSL --remote-name-all "$ROOTCX_CLI/rootcx-x86_64-unknown-linux-gnu.tar.gz" "$ROOTCX_CLI/SHA256SUMS"
+          sha256sum --check --ignore-missing SHA256SUMS
+          tar -xzf rootcx-x86_64-unknown-linux-gnu.tar.gz
+          echo "$PWD" >> "$GITHUB_PATH"
+      - run: rootcx rollback {app_id}
         env:
           ROOTCX_URL: ${{ secrets.ROOTCX_URL }}
           ROOTCX_CLIENT_ID: ${{ secrets.ROOTCX_CLIENT_ID }}

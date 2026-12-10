@@ -10,6 +10,7 @@ mod cmd_agents;
 mod cmd_apps;
 mod cmd_auth;
 mod cmd_completions;
+mod cmd_releases;
 mod cmd_data;
 mod cmd_status;
 mod cmd_workflows;
@@ -20,7 +21,6 @@ mod docker;
 mod init;
 mod logo;
 mod oidc;
-mod release;
 mod scaffold;
 mod session;
 mod sse;
@@ -54,6 +54,8 @@ CORE COMMANDS
   deploy       Deploy the current project or a built release
   build        Build a release to deploy to any environment
   diff         Show what a change does to the app's stored data
+  releases     List the releases Core keeps for the app
+  rollback     Return the app to the release it ran before
   ci           Print a CI pipeline that deploys from Git
   status       Show connection and project status
 
@@ -115,6 +117,19 @@ enum Cmd {
     Deploy {
         /// Release file to deploy without building
         release: Option<std::path::PathBuf>,
+        /// Apply even if columns that hold values are dropped or converted
+        #[arg(long)]
+        accept_data_loss: bool,
+    },
+    /// List the releases Core keeps for an app, the active one first
+    Releases {
+        /// App id; defaults to the app in this directory
+        app_id: Option<String>,
+    },
+    /// Return an app to the release that was active before the current one
+    Rollback {
+        /// App id; defaults to the app in this directory
+        app_id: Option<String>,
         /// Apply even if columns that hold values are dropped or converted
         #[arg(long)]
         accept_data_loss: bool,
@@ -609,6 +624,8 @@ async fn main() -> Result<()> {
             deploy::run(release.as_deref(), diff::accepts_data_loss(accept_data_loss)).await
         }
         Cmd::Diff { base, accept_data_loss } => diff::run(&base, accept_data_loss),
+        Cmd::Releases { app_id } => cmd_releases::list(app_id).await,
+        Cmd::Rollback { app_id, accept_data_loss } => cmd_releases::rollback(app_id, accept_data_loss).await,
         Cmd::Build { out } => deploy::build_to(&out).await,
         Cmd::Ci { provider } => ci::run(provider),
         Cmd::Status { json } => cmd_status::run(json).await,
@@ -677,6 +694,8 @@ mod cli_parse_tests {
             (&["d"], |c| matches!(c, Cmd::Deploy { release: None, accept_data_loss: false })),
             (&["deploy", "r.tar", "--accept-data-loss"], |c| matches!(c, Cmd::Deploy { release: Some(p), accept_data_loss: true } if p.as_os_str() == "r.tar")),
             (&["diff"], |c| matches!(c, Cmd::Diff { base, accept_data_loss: false } if base == "HEAD")),
+            (&["releases"], |c| matches!(c, Cmd::Releases { app_id: None })),
+            (&["rollback", "shop", "--accept-data-loss"], |c| matches!(c, Cmd::Rollback { app_id: Some(a), accept_data_loss: true } if a == "shop")),
             (&["diff", "origin/main", "--accept-data-loss"], |c| matches!(c, Cmd::Diff { base, accept_data_loss: true } if base == "origin/main")),
             (&["s"], |c| matches!(c, Cmd::Status { json: false })),
             (&["status", "--json"], |c| matches!(c, Cmd::Status { json: true })),

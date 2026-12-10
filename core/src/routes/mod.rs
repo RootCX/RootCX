@@ -7,6 +7,7 @@ pub(crate) mod introspection;
 mod jobs;
 pub mod llm_models;
 pub(crate) mod query_params;
+pub(crate) mod releases;
 mod secrets;
 mod upload;
 mod webhooks;
@@ -296,7 +297,7 @@ pub async fn uninstall_app(
     let data_dir = rt.data_dir().to_path_buf();
     let _ = wm(&rt).stop_app(&app_id).await;
     crate::manifest::uninstall_app(&pool, &app_id, Some(identity.user_id)).await?;
-    for sub in ["apps", "frontends"] {
+    for sub in ["apps", "frontends", "releases"] {
         let dir = data_dir.join(sub).join(&app_id);
         if dir.exists() {
             tokio::fs::remove_dir_all(&dir).await
@@ -319,6 +320,7 @@ pub async fn verify_schema(
 
 pub use crud::{bulk_create_records, create_record, delete_record, federated_query, get_record, list_records, query_records, update_record};
 pub use deploy::{deploy_backend, deploy_frontend, serve_frontend, serve_frontend_root, serve_share_frontend};
+pub use releases::{deploy_release, list_releases, rollback_release};
 pub use jobs::{enqueue_job, list_jobs};
 pub use secrets::{delete_secret, list_secrets, set_secret};
 pub use secrets::{delete_platform_secret, get_platform_env, list_platform_secrets, set_platform_secret};
