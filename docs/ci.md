@@ -80,6 +80,10 @@ In **Settings → CI/CD → Variables**, add `ROOTCX_URL`, `ROOTCX_CLIENT_ID` an
 Protect `main` and the `v*` tags, so the keys reach only these jobs. Protected
 environments add approvals before production deploys.
 
+Rolling back and accepting a data loss run a pipeline with a variable. New
+GitLab projects refuse pipeline variables: in **Settings → CI/CD → Variables**,
+set **Minimum role to use pipeline variables** to **Maintainer**.
+
 ### Any other CI
 
 On a Linux x86_64 runner with `curl`, pin `ROOTCX_VERSION` to the version you
