@@ -123,10 +123,16 @@ fn safe_unpack(bytes: &[u8], dest: &std::path::Path) -> Result<(), ApiError> {
 
 async fn install_deps(bun_bin: &Path, dir: &Path) -> Result<(), ApiError> {
     info!(bin = %bun_bin.display(), dir = %dir.display(), "installing dependencies");
+    // Without HOME, Bun caches inside node_modules through absolute links that
+    // break once the staged directory is activated. This install gets its own
+    // cache, never shared with another app's archive.
+    let mut cache = dir.as_os_str().to_owned();
+    cache.push(".bun-cache");
     let out = tokio::time::timeout(std::time::Duration::from_secs(120), tokio::process::Command::new(bun_bin)
         // An archive is untrusted even when an operator may deploy it. Package
         // scripts must not regain the Core authority removed from app migrations.
         .env_clear()
+        .env("BUN_INSTALL_CACHE_DIR", &cache)
         .arg("install")
         .arg("--ignore-scripts")
         .kill_on_drop(true)
@@ -134,7 +140,9 @@ async fn install_deps(bun_bin: &Path, dir: &Path) -> Result<(), ApiError> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .output())
-        .await
+        .await;
+    let _ = tokio::fs::remove_dir_all(&cache).await;
+    let out = out
         .map_err(|_| ApiError::Unavailable("backend dependency installation timed out".into()))?
         .map_err(|e| ApiError::Internal(format!("{} install: {e}", bun_bin.display())))?;
     if !out.status.success() {
