@@ -33,7 +33,7 @@ pub async fn rollback(app_id: Option<String>, accept_data_loss: bool) -> Result<
 
 /// The digest, then the Git ref and commit a pipeline deployed it from.
 fn describe(release: &ReleaseInfo) -> String {
-    let commit = release.commit.as_deref().map(|c| &c[..c.len().min(12)]);
+    let commit = release.commit.as_deref().map(|c| c.get(..12).unwrap_or(c));
     match (release.git_ref.as_deref(), commit) {
         (Some(r), Some(c)) => format!("{} ({r} {c})", release.digest),
         (Some(s), None) | (None, Some(s)) => format!("{} ({s})", release.digest),
