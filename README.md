@@ -1,15 +1,14 @@
 <p align="center">
   <a href="https://rootcx.com">
-    <img src="https://rootcx.com/logo.svg" width="60" />
+    <img src="https://rootcx.com/logo.svg" alt="RootCX" width="60" />
   </a>
 </p>
 
 <h1 align="center">RootCX</h1>
 
 <p align="center">
-  <strong>Build internal tools with Claude Code. Ship them with enterprise governance.</strong><br />
-  One server gives you database, auth, RBAC, audit logs, secrets, and deployment<br />
-  for every internal tool you build with AI.
+  <strong>Your code. Enterprise built in.</strong><br />
+  Run your business applications and AI agents.
 </p>
 
 <p align="center">
@@ -18,125 +17,143 @@
   <a href="https://github.com/rootcx/rootcx/blob/main/LICENSE.md"><img src="https://img.shields.io/badge/license-FSL--1.1--ALv2-blue" alt="License" /></a>
 </p>
 
-<br />
+RootCX is an application server designed for enterprise use. Build your business
+applications and AI agents with the AI coding tools you choose, then deploy them
+to RootCX.
 
-## The problem
+The server hosts your business applications, runs your agents, and provides shared
+infrastructure with enterprise governance built in. You define who can access
+each application and its data, and which agent tools require approval. RootCX
+enforces these rules and records changes to app data in an audit log.
 
-You build an internal tool with Claude Code, Codex, Cursor, or your favorite AI coding tool. The app takes 5 minutes. Then you're stuck figuring out:
+Keep your code in Git. Run RootCX on your own infrastructure or use RootCX Cloud.
 
-- Where does it run?
-- Who can access what?
-- Where's the database?
-- Is there an audit trail?
-- How do I manage secrets, cron jobs, integrations?
+## Quick start
 
-Every tool you build becomes its own infrastructure project. No central place, no governance, no way to manage them all.
-
-## How it works
-
-You keep coding exactly like you do today. Same AI tools, same freedom. RootCX is just the production layer underneath.
-
-Deploy Core once (one Docker image or [Cloud](https://rootcx.com)). Every internal tool you build lands on the same governed platform with everything already wired up.
-
-```bash
-rootcx init
-```
-
-<p align="center">
-  <img src=".github/demo.gif" alt="rootcx init demo" width="800" />
-</p>
-
-From zero to deployed in one command. Pick cloud or self-hosted, name your app, scaffold, deploy.
-
-## What every app gets for free
-
-**Database** - Shared PostgreSQL. Define a schema, get CRUD APIs automatically. No ORM, no migrations.
-
-**Enterprise auth** - SSO (Okta, Entra ID, Google Workspace, Auth0). Namespaced RBAC with role inheritance. One line to protect a route.
-
-**Governance** - Full audit log (every mutation, who did what, before/after diff). Encrypted secrets vault. Centralized visibility across all your internal tools.
-
-**Infrastructure** - Cron scheduling, durable message queues, file storage, 20+ integrations (Slack, GitHub, Salesforce, Stripe...).
-
-## Get started
-
-### Install the CLI
+Install the CLI on macOS or Linux:
 
 ```sh
-# macOS / Linux
 curl -fsSL https://rootcx.com/install.sh | sh
+```
 
-# Windows
+<details>
+<summary>Windows</summary>
+
+```powershell
 powershell -c "irm https://rootcx.com/install.ps1 | iex"
 ```
 
-Then scaffold and deploy your first app:
+</details>
 
-```bash
+Open a new terminal. Run the wizard and name your app `purchase_requests`.
+Choose RootCX Cloud or [Docker self-hosting](#run-on-your-infrastructure), which
+requires an OIDC identity provider:
+
+```sh
 rootcx init
 ```
 
-### Install the skill (Claude Code)
+The wizard connects to Core, the RootCX server, scaffolds your app, and deploys it.
 
-```bash
+Edit the project, then deploy your changes:
+
+```sh
+cd purchase_requests
+rootcx deploy
+```
+
+The CLI builds the frontend locally and uploads the app to Core.
+
+## Your app is a directory
+
+The scaffold contains a React frontend, a TypeScript backend, and a manifest:
+
+```text
+purchase_requests/
+├── manifest.json       # Data contract and permission declarations
+├── src/App.tsx         # React interface
+├── backend/index.ts    # Bun worker
+└── package.json        # Frontend dependencies and build command
+```
+
+Core creates PostgreSQL tables and collection APIs from `manifest.json`, serves
+the frontend, and runs the backend. React apps access Core through `@rootcx/sdk`.
+
+Agents use the same deployment path, with configuration in `backend/agent.json`.
+
+See [packages and architecture](docs/PACKAGES.md) for the SDK and backend interfaces.
+
+## Shared services. Explicit access.
+
+Each app uses the same Core services. Permissions determine which data a person,
+app, or agent can access.
+
+| Foundation | What Core provides |
+| --- | --- |
+| Data | PostgreSQL tables and collection APIs generated from app manifests |
+| Identity | OIDC single sign-on and roles for users and agents |
+| Permissions | App permissions, row ownership, resource sharing, and sensitive-field access |
+| Audit | Database triggers that record data changes, before/after values, and caller attribution; sensitive fields are excluded |
+| Agent supervision | Tool approval policies and rate limits |
+| Operations | Background jobs, schedules, webhooks, file storage, and encrypted secrets |
+| Integrations | Connected accounts, credential bindings, and MCP tools |
+
+Core enforces [row access](docs/row-access.md) through PostgreSQL row-level
+security and sensitive-field access through column privileges.
+[Cross-app collection grants](docs/cross-app-collections.md) give workers explicit
+access to another app's data. [Approved actions](docs/approved-actions.md) let
+administrators review the data access a backend action requests.
+
+Agent tool calls must satisfy the agent's permissions and the authority delegated
+to the run. Tool policies can require human approval.
+
+## Keep your development workflow
+
+Install the RootCX skills for your coding agent. This requires Node.js and npm:
+
+```sh
 npx skills add rootcx/skills
 ```
 
-Works with Claude Code, Codex, Cursor, or your favorite AI coding tool. You don't change how you build. RootCX is where your code lands.
+Core's [MCP server](docs/mcp.md) exposes workspace context, manifest validation,
+and governed data operations. Builds and deployments use the CLI.
 
-## How it compares
+Build once with `rootcx build`; deploy the archive with
+`rootcx deploy rootcx-release.tar`. [CI pipelines](docs/ci.md) use
+[app-scoped deploy keys](docs/deploy-keys.md) for automated releases.
 
-| | RootCX | DIY (Supabase + Auth0 + ...) | Retool / Airplane |
-|---|---|---|---|
-| You code with AI | First-class (Claude Code, Codex, Cursor, any) | Not designed for it | Proprietary builder |
-| Governance | RBAC + audit log + secrets vault | Build it yourself | Partial |
-| Setup | One server, one command | 5+ services to glue | Hosted only |
-| Self-hosted | Single Docker image | Complex | Enterprise only |
-| You own the code | Yes | Yes | No |
-| All your tools in one place | Yes | Scattered | Yes |
+## Run on your infrastructure
 
-## Architecture
+Core runs with PostgreSQL. For local Docker setup, install Docker with Compose
+and configure an OIDC identity provider before choosing **Self-host (Docker)**
+in `rootcx init`.
 
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset=".github/architecture.svg" />
-    <source media="(prefers-color-scheme: light)" srcset=".github/architecture.svg" />
-    <img src=".github/architecture.svg" alt="RootCX Architecture" width="800" />
-  </picture>
-</p>
+Set these environment variables in the terminal where you run the CLI:
 
-## All features
+| Variable | Value |
+| --- | --- |
+| `ROOTCX_OIDC_ISSUER` | Your identity provider's issuer URL |
+| `ROOTCX_OIDC_CLIENT_ID` | The client ID registered with that provider |
+| `ROOTCX_OIDC_CLIENT_SECRET` | The corresponding client secret |
 
-| | |
-|---|---|
-| **Database** | Shared PostgreSQL with auto-generated CRUD APIs |
-| **Auth** | OIDC SSO (Okta, Microsoft Entra ID, Google Workspace, Auth0) |
-| **RBAC** | Namespaced permissions, wildcard matching, role inheritance |
-| **Audit log** | Every mutation captured with before/after diff |
-| **Scheduled jobs** | Cron scheduling via `pg_cron` |
-| **Message queue** | Durable job queue via `pgmq` with automatic retry |
-| **Secrets vault** | AES-256 encrypted storage for API keys and credentials |
-| **Integrations** | Notion, Gmail, Outlook, Salesforce, Slack, GitHub, Stripe, and more |
-| **Agent tools** | Every app exposes tools (query, mutate, describe) for agents |
-| **MCP** | Connect any MCP server to give agents access to external tools |
-| **Channels** | Connect agents to Telegram, Slack, email |
-| **File storage** | Upload and serve files scoped per app |
-
-RootCX Core also includes an [official inbound MCP server](docs/mcp.md) for
-tenant context, manifest validation, and governed data actions. Application
-source, builds, tests, and deployment remain local through the RootCX CLI.
+Register `http://localhost:9100/api/v1/auth/oidc/callback` as the redirect URI.
+The CLI starts Core and PostgreSQL through Docker Compose, then opens SSO to
+connect. See [authentication provisioning](docs/PACKAGES.md#authentication-provisioning)
+for the setup requirements.
 
 ## Documentation
 
-- [Docs](https://rootcx.com/docs) - Guides, references, API docs
-- [docs/](docs/README.md) - Governance guides, migration steps, decision records
-- [CHANGELOG.md](CHANGELOG.md) - Release history and breaking changes
+- [Documentation](https://rootcx.com/docs): guides and API reference
+- [Governance guides](docs/README.md): access rules, approvals, and migration steps
+- [Changelog](CHANGELOG.md): release history and breaking changes
 
 ## Community
 
-- [Discord](https://discord.gg/W7sqMYtdws) - Questions, discussion, support
-- [GitHub Issues](https://github.com/rootcx/rootcx/issues) - Bug reports and feature requests
+- [Discord](https://discord.gg/W7sqMYtdws): questions and discussion
+- [GitHub Issues](https://github.com/rootcx/rootcx/issues): bugs and feature requests
 
 ## License
 
-Source-available under [FSL-1.1-ALv2](LICENSE.md). Use, modify, and redistribute for any purpose other than offering a competing product. Converts to **Apache 2.0** after two years.
+RootCX is source-available under [FSL-1.1-ALv2](LICENSE.md). Each version becomes
+available under Apache 2.0 on the second anniversary of its release. See the
+license for permitted uses and conditions.
