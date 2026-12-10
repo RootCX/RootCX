@@ -4,6 +4,7 @@ use clap::{Parser, Subcommand};
 mod archive;
 mod auth;
 mod bun;
+mod ci;
 mod cmd_actions;
 mod cmd_agents;
 mod cmd_apps;
@@ -18,6 +19,7 @@ mod docker;
 mod init;
 mod logo;
 mod oidc;
+mod release;
 mod scaffold;
 mod session;
 mod sse;
@@ -48,7 +50,9 @@ USAGE
 CORE COMMANDS
   init         Create, scaffold, and deploy a new app
   new          Scaffold an app in a new directory
-  deploy       Deploy the current project
+  deploy       Deploy the current project or a built release
+  build        Build a release to deploy to any environment
+  ci           Print a CI pipeline that deploys from Git
   status       Show connection and project status
 
 APP MANAGEMENT
@@ -78,6 +82,7 @@ EXAMPLES
   $ rootcx init
   $ rootcx new my-app && cd my-app
   $ rootcx deploy
+  $ rootcx ci github > .github/workflows/rootcx.yml
   $ rootcx auth login https://core.example.com
   $ rootcx apps list
   $ rootcx agents invoke my_app \"hello\"
@@ -85,6 +90,7 @@ EXAMPLES
 ENVIRONMENT
   ROOTCX_URL, ROOTCX_CLIENT_ID, ROOTCX_CLIENT_SECRET
                Deploy non-interactively from CI (see `rootcx auth --help`)
+  CI           When set, deploy installs dependencies only from bun.lock
 
 LEARN MORE
   Use `rootcx <command> --help` for details on a command.
@@ -102,9 +108,24 @@ enum Cmd {
         /// Name of the app (used as directory and app_id)
         name: String,
     },
-    /// Deploy the current project
+    /// Deploy the current project, or a release built by `rootcx build`
     #[command(alias = "d")]
-    Deploy,
+    Deploy {
+        /// Release file to deploy without building
+        release: Option<std::path::PathBuf>,
+    },
+    /// Build a release that deploys unchanged to any environment
+    Build {
+        /// Where to write the release
+        #[arg(long, default_value = "rootcx-release.tar")]
+        out: std::path::PathBuf,
+    },
+    /// Print a CI pipeline that deploys from Git
+    #[command(override_help = CI_HELP)]
+    Ci {
+        #[arg(value_enum)]
+        provider: ci::Provider,
+    },
     /// Show connection and project status
     #[command(alias = "s")]
     Status {
@@ -141,6 +162,29 @@ enum Cmd {
         shell: clap_complete::Shell,
     },
 }
+
+const CI_HELP: &str = "\
+Print a pipeline that deploys the app from Git with this rootcx version.
+
+USAGE
+  rootcx ci <provider>
+
+ARGUMENTS
+  <provider>  github (GitHub Actions) or gitlab (GitLab CI)
+
+ENVIRONMENTS
+  push to main      dev
+  tag v1.2.0-rc.1   staging
+  tag v1.2.0        production
+
+  One job builds the release without secrets (`rootcx build`). Each
+  environment deploys that release with the deploy key of its Core, held as
+  CI secrets (see `rootcx apps deploy-key create`).
+
+EXAMPLES
+  $ rootcx ci github > .github/workflows/rootcx.yml
+  $ rootcx ci gitlab > .gitlab-ci.yml
+";
 
 const AUTH_HELP: &str = "\
 Manage authentication with a RootCX Core.
@@ -541,13 +585,15 @@ EXAMPLES
 #[tokio::main]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
-    if !matches!(cli.cmd, Cmd::Upgrade { .. } | Cmd::Completions { .. }) {
+    if !matches!(cli.cmd, Cmd::Upgrade { .. } | Cmd::Completions { .. } | Cmd::Ci { .. }) {
         tokio::spawn(upgrade::check_passive());
     }
     match cli.cmd {
         Cmd::Init => init::run().await,
         Cmd::New { name } => scaffold::run(&name, &std::env::current_dir()?).await,
-        Cmd::Deploy => deploy::run().await,
+        Cmd::Deploy { release } => deploy::run(release.as_deref()).await,
+        Cmd::Build { out } => deploy::build_to(&out).await,
+        Cmd::Ci { provider } => ci::run(provider),
         Cmd::Status { json } => cmd_status::run(json).await,
         Cmd::Auth(sub) => match sub {
             AuthCmd::Login { url, token } => cmd_auth::login(url.as_deref(), token).await,
@@ -611,8 +657,8 @@ mod cli_parse_tests {
             (&["init"], |c| matches!(c, Cmd::Init)),
             (&["n", "myapp"], |c| matches!(c, Cmd::New { name } if name == "myapp")),
             (&["new", "myapp"], |c| matches!(c, Cmd::New { name } if name == "myapp")),
-            (&["d"], |c| matches!(c, Cmd::Deploy)),
-            (&["deploy"], |c| matches!(c, Cmd::Deploy)),
+            (&["d"], |c| matches!(c, Cmd::Deploy { release: None })),
+            (&["deploy", "r.tar"], |c| matches!(c, Cmd::Deploy { release: Some(p) } if p.as_os_str() == "r.tar")),
             (&["s"], |c| matches!(c, Cmd::Status { json: false })),
             (&["status", "--json"], |c| matches!(c, Cmd::Status { json: true })),
         ];

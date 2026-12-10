@@ -31,6 +31,7 @@ webbrowser = "1"
 cliclack = "0.3"
 self_update = { version = "0.42", default-features = false, features = ["archive-tar", "compression-flate2", "rustls"] }
 console = "0.15"
+sha2 = "0.10"
 
 [dev-dependencies]
 sqlx = { workspace = true }

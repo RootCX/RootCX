@@ -1,0 +1,66 @@
+# Deploys this app to RootCX from Git with rootcx {version}:
+#   push to main     -> dev
+#   tag v1.2.0-rc.1  -> staging
+#   tag v1.2.0       -> production
+# The build job holds no secret. The deploy job uploads that release unchanged
+# with the deploy key of its environment's Core:
+#   rootcx apps deploy-key create <app_id> > staging.env
+#   gh secret set --env staging --env-file staging.env
+# Guide: https://github.com/RootCX/RootCX/blob/main/docs/ci.md
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  ROOTCX_CLI: https://github.com/RootCX/RootCX/releases/download/cli-v{version}
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install rootcx {version}
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSL --remote-name-all "$ROOTCX_CLI/rootcx-x86_64-unknown-linux-gnu.tar.gz" "$ROOTCX_CLI/SHA256SUMS"
+          sha256sum --check --ignore-missing SHA256SUMS
+          tar -xzf rootcx-x86_64-unknown-linux-gnu.tar.gz
+          echo "$PWD" >> "$GITHUB_PATH"
+      - run: rootcx build --out rootcx-release.tar
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rootcx-release
+          path: rootcx-release.tar
+          if-no-files-found: error
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment: ${{ github.ref_type == 'branch' && 'dev' || contains(github.ref_name, '-') && 'staging' || 'production' }}
+    concurrency: rootcx-${{ github.ref_type == 'branch' && 'dev' || contains(github.ref_name, '-') && 'staging' || 'production' }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: rootcx-release
+      - name: Install rootcx {version}
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSL --remote-name-all "$ROOTCX_CLI/rootcx-x86_64-unknown-linux-gnu.tar.gz" "$ROOTCX_CLI/SHA256SUMS"
+          sha256sum --check --ignore-missing SHA256SUMS
+          tar -xzf rootcx-x86_64-unknown-linux-gnu.tar.gz
+          echo "$PWD" >> "$GITHUB_PATH"
+      - run: rootcx deploy rootcx-release.tar
+        env:
+          ROOTCX_URL: ${{ secrets.ROOTCX_URL }}
+          ROOTCX_CLIENT_ID: ${{ secrets.ROOTCX_CLIENT_ID }}
+          ROOTCX_CLIENT_SECRET: ${{ secrets.ROOTCX_CLIENT_SECRET }}

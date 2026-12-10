@@ -355,13 +355,15 @@ export interface ResumableUploadOptions {
 export type IdentityRecord<T> = T & { _source: { app: string; entity: string } };
 
 declare global {
-  interface ImportMetaEnv { VITE_ROOTCX_URL?: string }
+  interface ImportMetaEnv { VITE_ROOTCX_URL?: string; PROD?: boolean }
   interface ImportMeta { readonly env: ImportMetaEnv }
 }
 
+// Core serves production bundles, so they call their own origin and one build
+// fits every environment. Only the dev server needs the local Core's address.
 function resolveBaseUrl(): string {
   if (import.meta.env.VITE_ROOTCX_URL) return import.meta.env.VITE_ROOTCX_URL;
-  if (typeof window !== "undefined" && window.location.hostname !== "localhost") {
+  if (typeof window !== "undefined" && (import.meta.env.PROD || window.location.hostname !== "localhost")) {
     return window.location.origin;
   }
   return "http://localhost:9100";
