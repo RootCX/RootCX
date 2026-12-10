@@ -259,6 +259,46 @@ async fn packaged_dependencies_survive_backend_activation() {
 }
 
 #[tokio::test]
+async fn deploy_installs_only_what_the_shipped_lockfile_pins() {
+    let rt = harness::TestRuntime::boot().await;
+    rt.install("locked", "records").await;
+    let source = tempfile::tempdir().unwrap();
+    let package = |deps: serde_json::Value| json!({"name": "locked", "version": "1.0.0", "dependencies": deps}).to_string();
+    let probe = |name: &str| json!({"name": name, "version": "1.0.0", "main": "index.js"}).to_string();
+    let locked = package(json!({"local-probe": "file:./dependency"}));
+    fs::create_dir_all(source.path().join("dependency")).unwrap();
+    fs::write(source.path().join("package.json"), &locked).unwrap();
+    fs::write(source.path().join("dependency/package.json"), probe("local-probe")).unwrap();
+    let lock = std::process::Command::new(rt.runtime.bun_bin())
+        .args(["install", "--lockfile-only"])
+        .current_dir(source.path())
+        .status()
+        .unwrap();
+    assert!(lock.success(), "bun must write the fixture lockfile");
+    let lockfile = fs::read(source.path().join("bun.lock")).unwrap();
+    let archive = |package: &str| harness::make_tar_gz(&[
+        ("index.ts", b"import { value } from 'local-probe'; serve({rpc: {ping: () => value}});"),
+        ("package.json", package.as_bytes()),
+        ("bun.lock", &lockfile),
+        ("dependency/package.json", probe("local-probe").as_bytes()),
+        ("dependency/index.js", b"export const value = 'locked';"),
+        ("other/package.json", probe("other-probe").as_bytes()),
+        ("other/index.js", b"export const value = 'other';"),
+    ]);
+
+    let (status, body) = rt.deploy("locked", &archive(&locked)).await;
+    assert_eq!(status, 200, "a matching lockfile deploys: {body}");
+
+    let drifted = package(json!({"local-probe": "file:./dependency", "other-probe": "file:./other"}));
+    let (status, body) = rt.deploy("locked", &archive(&drifted)).await;
+    assert_eq!(status, 400, "{body}");
+    assert!(body["error"].as_str().unwrap().contains("bun.lock"), "{body}");
+    let (status, body) = rt.post_json("/api/v1/apps/locked/rpc", &json!({"method": "ping"})).await;
+    assert_eq!((status.as_u16(), body), (200, json!("locked")), "a refused release must leave the running one in place");
+    rt.shutdown().await;
+}
+
+#[tokio::test]
 async fn unreadable_migration_directory_or_history_fails_closed() {
     let rt = harness::TestRuntime::boot().await;
     rt.install("crm", "contacts").await;

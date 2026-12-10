@@ -123,6 +123,8 @@ fn safe_unpack(bytes: &[u8], dest: &std::path::Path) -> Result<(), ApiError> {
 
 async fn install_deps(bun_bin: &Path, dir: &Path) -> Result<(), ApiError> {
     info!(bin = %bun_bin.display(), dir = %dir.display(), "installing dependencies");
+    // A shipped lockfile pins every version, so each environment runs what Git holds.
+    let frozen = dir.join("bun.lock").exists() || dir.join("bun.lockb").exists();
     // Without HOME, Bun caches inside node_modules through absolute links that
     // break once the staged directory is activated. This install gets its own
     // cache, never shared with another app's archive.
@@ -135,6 +137,7 @@ async fn install_deps(bun_bin: &Path, dir: &Path) -> Result<(), ApiError> {
         .env("BUN_INSTALL_CACHE_DIR", &cache)
         .arg("install")
         .arg("--ignore-scripts")
+        .args(frozen.then_some("--frozen-lockfile"))
         .kill_on_drop(true)
         .current_dir(dir)
         .stdout(Stdio::piped())
@@ -146,11 +149,13 @@ async fn install_deps(bun_bin: &Path, dir: &Path) -> Result<(), ApiError> {
         .map_err(|_| ApiError::Unavailable("backend dependency installation timed out".into()))?
         .map_err(|e| ApiError::Internal(format!("{} install: {e}", bun_bin.display())))?;
     if !out.status.success() {
-        return Err(ApiError::Internal(format!(
-            "{} install: {}",
-            bun_bin.display(),
-            String::from_utf8_lossy(&out.stderr)
-        )));
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        if stderr.contains("lockfile is frozen") {
+            return Err(ApiError::BadRequest(
+                "backend bun.lock does not match backend/package.json: update bun.lock and commit it".into(),
+            ));
+        }
+        return Err(ApiError::Internal(format!("{} install: {stderr}", bun_bin.display())));
     }
     Ok(())
 }
