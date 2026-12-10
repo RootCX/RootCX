@@ -22,9 +22,10 @@ applications and AI agents with the AI coding tools you choose, then deploy them
 to RootCX.
 
 The server hosts your business applications, runs your agents, and provides shared
-infrastructure with enterprise governance built in. You define who can access
-each application and its data, and which agent tools require approval. RootCX
-enforces these rules and records changes to app data in an audit log.
+infrastructure with enterprise governance built in. You decide what each person,
+service account, and AI agent can do in every application, down to each record.
+An agent acts on behalf of a person and never exceeds that person's permissions.
+RootCX enforces these rules and records changes to app data in an audit log.
 
 Keep your code in Git. Run RootCX on your own infrastructure or use RootCX Cloud.
 
