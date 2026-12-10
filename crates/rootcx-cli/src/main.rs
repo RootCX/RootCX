@@ -15,6 +15,7 @@ mod cmd_status;
 mod cmd_workflows;
 mod config;
 mod deploy;
+mod diff;
 mod docker;
 mod init;
 mod logo;
@@ -52,6 +53,7 @@ CORE COMMANDS
   new          Scaffold an app in a new directory
   deploy       Deploy the current project or a built release
   build        Build a release to deploy to any environment
+  diff         Show what a change does to the app's stored data
   ci           Print a CI pipeline that deploys from Git
   status       Show connection and project status
 
@@ -113,6 +115,18 @@ enum Cmd {
     Deploy {
         /// Release file to deploy without building
         release: Option<std::path::PathBuf>,
+        /// Apply even if columns that hold values are dropped or converted
+        #[arg(long)]
+        accept_data_loss: bool,
+    },
+    /// Show what a change does to the app's stored data since a Git ref
+    Diff {
+        /// Git ref to compare the working tree with, such as a pull request's base
+        #[arg(default_value = "HEAD")]
+        base: String,
+        /// Succeed even if the change drops or converts columns
+        #[arg(long)]
+        accept_data_loss: bool,
     },
     /// Build a release that deploys unchanged to any environment
     Build {
@@ -591,7 +605,10 @@ async fn main() -> Result<()> {
     match cli.cmd {
         Cmd::Init => init::run().await,
         Cmd::New { name } => scaffold::run(&name, &std::env::current_dir()?).await,
-        Cmd::Deploy { release } => deploy::run(release.as_deref()).await,
+        Cmd::Deploy { release, accept_data_loss } => {
+            deploy::run(release.as_deref(), diff::accepts_data_loss(accept_data_loss)).await
+        }
+        Cmd::Diff { base, accept_data_loss } => diff::run(&base, accept_data_loss),
         Cmd::Build { out } => deploy::build_to(&out).await,
         Cmd::Ci { provider } => ci::run(provider),
         Cmd::Status { json } => cmd_status::run(json).await,
@@ -657,8 +674,10 @@ mod cli_parse_tests {
             (&["init"], |c| matches!(c, Cmd::Init)),
             (&["n", "myapp"], |c| matches!(c, Cmd::New { name } if name == "myapp")),
             (&["new", "myapp"], |c| matches!(c, Cmd::New { name } if name == "myapp")),
-            (&["d"], |c| matches!(c, Cmd::Deploy { release: None })),
-            (&["deploy", "r.tar"], |c| matches!(c, Cmd::Deploy { release: Some(p) } if p.as_os_str() == "r.tar")),
+            (&["d"], |c| matches!(c, Cmd::Deploy { release: None, accept_data_loss: false })),
+            (&["deploy", "r.tar", "--accept-data-loss"], |c| matches!(c, Cmd::Deploy { release: Some(p), accept_data_loss: true } if p.as_os_str() == "r.tar")),
+            (&["diff"], |c| matches!(c, Cmd::Diff { base, accept_data_loss: false } if base == "HEAD")),
+            (&["diff", "origin/main", "--accept-data-loss"], |c| matches!(c, Cmd::Diff { base, accept_data_loss: true } if base == "origin/main")),
             (&["s"], |c| matches!(c, Cmd::Status { json: false })),
             (&["status", "--json"], |c| matches!(c, Cmd::Status { json: true })),
         ];

@@ -128,6 +128,7 @@ impl Fixture {
         crate::manifest::install_app(
             &self.pool, &manifest, &[], self.principals[0],
             &crate::secrets::SecretManager::with_key(&[7; 32]),
+            crate::manifest::DataLoss::Refuse,
         ).await.unwrap();
         super::row_access::install(&self.pool, &manifest).await.unwrap();
         app

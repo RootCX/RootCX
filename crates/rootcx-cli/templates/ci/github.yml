@@ -6,6 +6,10 @@
 # with the deploy key of its environment's Core:
 #   rootcx apps deploy-key create <app_id> > staging.env
 #   gh secret set --env staging --env-file staging.env
+# Pull requests run `rootcx diff`, which fails when the change can drop or
+# convert stored values, unless the pull request has the accept-data-loss label.
+# A deploy that would lose stored values fails as well: run this workflow again
+# on the same ref with "Accept data loss" checked.
 # Guide: https://github.com/RootCX/RootCX/blob/main/docs/ci.md
 name: Deploy
 
@@ -13,7 +17,14 @@ on:
   push:
     branches: [main]
     tags: ["v*"]
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
   workflow_dispatch:
+    inputs:
+      accept-data-loss:
+        description: Accept data loss (dropped or converted columns that hold values)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -22,6 +33,26 @@ env:
   ROOTCX_CLI: https://github.com/RootCX/RootCX/releases/download/cli-v{version}
 
 jobs:
+  diff:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Install rootcx {version}
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSL --remote-name-all "$ROOTCX_CLI/rootcx-x86_64-unknown-linux-gnu.tar.gz" "$ROOTCX_CLI/SHA256SUMS"
+          sha256sum --check --ignore-missing SHA256SUMS
+          tar -xzf rootcx-x86_64-unknown-linux-gnu.tar.gz
+          echo "$PWD" >> "$GITHUB_PATH"
+      - run: rootcx diff "$BASE"
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          ROOTCX_ACCEPT_DATA_LOSS: ${{ contains(github.event.pull_request.labels.*.name, 'accept-data-loss') }}
+
   build:
     if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
@@ -64,3 +95,4 @@ jobs:
           ROOTCX_URL: ${{ secrets.ROOTCX_URL }}
           ROOTCX_CLIENT_ID: ${{ secrets.ROOTCX_CLIENT_ID }}
           ROOTCX_CLIENT_SECRET: ${{ secrets.ROOTCX_CLIENT_SECRET }}
+          ROOTCX_ACCEPT_DATA_LOSS: ${{ inputs.accept-data-loss }}

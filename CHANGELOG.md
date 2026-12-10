@@ -6,6 +6,18 @@ Core versions. The CLI and the SDK are versioned and released separately; see
 Releases marked **Breaking** need the matching guide in
 [docs/](docs/README.md#migration-guides) before you upgrade.
 
+## Unreleased
+
+- An install that would drop or convert a column that holds values is refused
+  with a 409 naming the columns, and changes nothing. `POST /api/v1/apps` with
+  `?acceptDataLoss=true` applies it; the CLI sends it with
+  `rootcx deploy --accept-data-loss`. Pipelines that dropped such columns
+  silently must now accept the loss. Hosted builder publishes and catalog
+  integrations install as before.
+- `rootcx diff` (CLI) lists what a change does to the data contract, from Git
+  alone, and fails when it can lose stored values. The pipelines from
+  `rootcx ci` run it on every pull request. See [docs/ci.md](docs/ci.md).
+
 ## 0.35.0 - 2026-12-10
 
 - A backend archive that ships `bun.lock` is installed with

@@ -120,7 +120,7 @@ async fn deploy_app(app_dir: &Path, url: &str, token: &str) -> Result<()> {
     let release = deploy::build(app_dir).await?;
     let client = rootcx_client::RuntimeClient::new(url);
     client.set_token(Some(token.into()));
-    deploy::upload(&client, release).await
+    deploy::upload(&client, release, false).await
 }
 
 #[cfg(test)]

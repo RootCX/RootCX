@@ -436,6 +436,9 @@ pub struct IndexColumnSpec {
     pub unknown: UnknownKeys,
 }
 
+/// Columns Core manages on every entity table; a manifest never drops them.
+pub const SYSTEM_FIELDS: &[&str] = &["id", "created_at", "updated_at"];
+
 // NOTE: no `rename_all = "camelCase"` here — at the FIELD level the manifest
 // format is snake_case (`enum_values`, `on_delete`, …). camelCase silently
 // dropped those keys at deser (→ null), so no enum CHECK constraints or FK

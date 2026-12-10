@@ -1,20 +1,20 @@
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
-use rootcx_client::RuntimeClient;
+use rootcx_client::{ClientError, RuntimeClient};
 use rootcx_types::AppManifest;
 
 use crate::release::{self, Release};
 use crate::{archive, bun, session};
 
 /// Deploys a release built by `rootcx build`, or builds the current project first.
-pub async fn run(release_file: Option<&Path>) -> Result<()> {
+pub async fn run(release_file: Option<&Path>, accept_data_loss: bool) -> Result<()> {
     let release = match release_file {
         Some(path) => Release::from_bytes(&std::fs::read(path).with_context(|| format!("read {}", path.display()))?)?,
         None => build(&std::env::current_dir()?).await?,
     };
     // Authenticate after the build so it cannot outlive the short-lived access token.
-    upload(&session::connect().await?, release).await
+    upload(&session::connect().await?, release, accept_data_loss).await
 }
 
 pub async fn build_to(out: &Path) -> Result<()> {
@@ -61,11 +61,18 @@ pub async fn build(dir: &Path) -> Result<Release> {
     Ok(Release { backend: pack(plan.backend, "backend")?, frontend: pack(plan.frontend, "dist")?, manifest })
 }
 
-pub async fn upload(client: &RuntimeClient, release: Release) -> Result<()> {
+/// Core refuses a manifest that would drop or convert columns holding values
+/// unless `accept_data_loss`, before it changes anything.
+pub async fn upload(client: &RuntimeClient, release: Release, accept_data_loss: bool) -> Result<()> {
     let manifest = release.manifest()?;
     let app_id = &manifest.app_id;
     println!("→ deploying {app_id} {}", release::digest(&release.to_bytes()?));
-    client.install_app(&manifest).await.context("install_app failed")?;
+    match client.install_app(&manifest, accept_data_loss).await {
+        Err(ClientError::Api { status: 409, message }) if message.contains("would lose data") => {
+            bail!("{message}\nIf this loss is intended, deploy with --accept-data-loss (ROOTCX_ACCEPT_DATA_LOSS=true in CI)")
+        }
+        result => result.context("install_app failed")?,
+    };
 
     // Core restarts the worker as part of a backend deploy.
     if let Some(tar) = release.backend {

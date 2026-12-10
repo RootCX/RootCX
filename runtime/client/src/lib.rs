@@ -105,8 +105,12 @@ impl RuntimeClient {
         check_response(resp).await?.json().await.map_err(Into::into)
     }
 
-    pub async fn install_app(&self, manifest: &AppManifest) -> Result<String, ClientError> {
-        let resp = self.authed(self.client.post(self.api("/apps"))).json(manifest).send().await?;
+    pub async fn install_app(&self, manifest: &AppManifest, accept_data_loss: bool) -> Result<String, ClientError> {
+        let mut req = self.client.post(self.api("/apps"));
+        if accept_data_loss {
+            req = req.query(&[("acceptDataLoss", "true")]);
+        }
+        let resp = self.authed(req).json(manifest).send().await?;
         extract_message(resp).await
     }
 

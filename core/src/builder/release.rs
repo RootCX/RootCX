@@ -97,12 +97,15 @@ pub async fn publish(
         .map_err(files::io)?
         .finish()
         .map_err(files::io)?;
+    // Hosted builder publishes keep their behavior: they have no step where
+    // someone could accept a loss.
     crate::manifest::install_app(
         rt.pool(),
         manifest,
         rt.extensions(),
         user,
         rt.secret_manager(),
+        crate::manifest::DataLoss::Accept,
     )
     .await?;
     if has_backend {
