@@ -6,6 +6,20 @@ Core versions. The CLI and the SDK are versioned and released separately; see
 Releases marked **Breaking** need the matching guide in
 [docs/](docs/README.md#migration-guides) before you upgrade.
 
+## 0.35.0 - 2026-12-10
+
+- A backend archive that ships `bun.lock` is installed with
+  `--frozen-lockfile`, so every environment runs the dependency versions that
+  Git holds. A lockfile that does not match `backend/package.json` is refused
+  with a 400, and the running backend stays in place. Archives without a
+  lockfile install as before.
+- Backends with a registry or tarball dependency deploy again. Since 0.27.0,
+  Bun linked its package cache by absolute path into the staged directory, and
+  the links broke once the backend was activated. Each install now gets its own
+  cache, removed when the install ends.
+- `rootcx build` and `rootcx ci` (CLI 0.21.0) build one release per commit and
+  deploy it unchanged to every environment. See [docs/ci.md](docs/ci.md).
+
 ## 0.34.0 - 2026-12-09
 
 - `admin:apps.install:{app}` and `admin:apps.deploy:{app}` authorize installing
