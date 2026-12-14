@@ -3,13 +3,14 @@ import { timingSafeEqual } from 'node:crypto';
 import { mkdtemp, mkdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { replace } from './workspace.mjs';
+import { isDeepStrictEqual } from 'node:util';
+import { replace, collect } from './workspace.mjs';
 import { code } from './agent.mjs';
 import { closeEngine } from './opencode.mjs';
-import { isolated, forgetDependencies, rebuildFrontend } from './sandbox.mjs';
+import { build, isolated, forgetDependencies, rebuildFrontend } from './sandbox.mjs';
 import { applyUpdate, fetchPlan } from './update.mjs';
 
-export function createBuilder(config, coding = code) {
+export function createBuilder(config, coding = code, compile = build) {
   let active = 0;
   const workspaces = new Map();
   const activeApps = new Set();
@@ -23,8 +24,10 @@ export function createBuilder(config, coding = code) {
     const supplied = Buffer.from(req.headers.authorization ?? '');
     const expected = Buffer.from(`Bearer ${config.token}`);
     if (supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) return respond(401, { error: 'Unauthorized' });
+    const exact = req.url === '/compile';
+    if (exact && req.method === 'HEAD') return respond(204, null);
     const rebuild = req.url === '/rebuild-frontend' && process.env.ROOTCX_BUILDER_ROOT_PREVIEW === 'true';
-    if ((!rebuild && req.url !== '/build') || req.method !== 'POST') return respond(404, { error: 'Not found' });
+    if ((!exact && !rebuild && req.url !== '/build') || req.method !== 'POST') return respond(404, { error: 'Not found' });
     if (active >= config.concurrency) return respond(503, { error: 'Builder capacity reached' });
     active++;
     const controller = new AbortController();
@@ -45,12 +48,21 @@ export function createBuilder(config, coding = code) {
       for await (const chunk of req) { size += chunk.length; if (size > 96 * 1024 * 1024) throw new Error('Request too large'); chunks.push(chunk); }
       const input = JSON.parse(Buffer.concat(chunks).toString('utf8'));
       // Internal repairs include the original request plus Core's bounded diagnostic.
-      if (!/^[a-z][a-z0-9_]{0,49}$/.test(input.appId) || (!rebuild && (typeof input.prompt !== 'string' || !input.prompt.trim() || input.prompt.length > 48000))) throw new Error('Invalid application change');
+      if (!/^[a-z][a-z0-9_]{0,49}$/.test(input.appId) || (!exact && !rebuild && (typeof input.prompt !== 'string' || !input.prompt.trim() || input.prompt.length > 48000))) throw new Error('Invalid application change');
       if (input.narrationPrompt != null && (typeof input.narrationPrompt !== 'string' || input.narrationPrompt.length > 2000)) throw new Error('Invalid narration request');
       if (input.runId != null && (typeof input.runId !== 'string' || input.runId.length > 100)) throw new Error('Invalid run');
       if (input.conversationId != null && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(input.conversationId)) throw new Error('Invalid conversation');
       if (activeApps.has(input.appId)) throw new Error('An application build is already running');
       appId = input.appId; activeApps.add(appId);
+      if (exact) {
+        // A submitted revision must not inherit the coding session or its dependency cache.
+        root = await mkdtemp(join(tmpdir(), 'rootcx-compile-'));
+        await replace(root, input.files);
+        const frontend = await compile(root, appId, controller.signal);
+        const files = await collect(root);
+        if (!isDeepStrictEqual(files, input.files)) throw new Error('Build modified submitted sources');
+        return respond(200, { files, frontend, summary: 'External revision published.' });
+      }
       root = workspaces.get(appId);
       if (!root) {
         root = join(config.workspaceRoot ?? join(tmpdir(), 'rootcx-builder'), appId);
@@ -92,6 +104,11 @@ export function createBuilder(config, coding = code) {
       clearInterval(heartbeat);
       if (appId) activeApps.delete(appId);
       active--;
+      if (exact && root) {
+        forgetDependencies(root);
+        await Promise.all([root, root + '.sandbox'].map(path => rm(path, { recursive: true, force: true })))
+          .catch(() => console.error('Compile workspace cleanup failed'));
+      }
       // Bound warm workspaces; dependency caches are an optimization, never the source of truth.
       if (workspaces.size > 4) {
         for (const [id, path] of workspaces) {

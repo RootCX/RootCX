@@ -84,3 +84,26 @@ test('npm and Bun download through the registry allowlist', { skip: process.plat
   assert.equal(status, 0, errors);
   assert.match(output, /registry-proof=true/);
 });
+
+test('exact revisions build with npm and Bun isolation without calling an agent', {
+  skip: process.platform !== 'linux' || process.env.ROOTCX_SANDBOX_NETWORK_TESTS !== 'true', timeout: 150_000,
+}, async t => {
+  const { createBuilder } = await import('../server.mjs');
+  const { collect } = await import('../workspace.mjs');
+  const { fileURLToPath } = await import('node:url');
+  const files = await collect(fileURLToPath(new URL('./fixture/', import.meta.url)));
+  const token = 'b'.repeat(32);
+  const server = createBuilder({ token, concurrency: 1 }, () => assert.fail('unexpected coding request'));
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const url = 'http://127.0.0.1:' + server.address().port + '/compile';
+  const headers = { authorization: 'Bearer ' + token, 'content-type': 'application/json' };
+  const submit = () => fetch(url, { method: 'POST', headers, body: JSON.stringify({ appId: 'builder_fixture', files }) });
+  const success = await submit();
+  assert.equal(success.status, 200);
+  const result = await success.json();
+  assert.deepEqual(result.files, files);
+  assert.ok(Buffer.from(result.frontend, 'base64').length > 1000);
+  files['src/App.tsx'] = Buffer.from('const value: number = "broken"').toString('base64');
+  assert.equal((await submit()).status, 422);
+});

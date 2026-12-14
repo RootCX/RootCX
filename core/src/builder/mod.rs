@@ -4,6 +4,7 @@ mod files;
 mod pipeline;
 mod preview;
 mod release;
+mod sync;
 #[cfg(test)]
 mod tests;
 
@@ -36,6 +37,19 @@ pub fn routes() -> Router<SharedRuntime> {
         .route(
             "/api/v1/apps/{app_id}/conversations/{id}",
             get(conversations::messages),
+        )
+        .route("/api/v1/apps/{app_id}/source-sync", get(sync::current))
+        .route(
+            "/api/v1/apps/{app_id}/source-sync/revisions/{sha}",
+            get(sync::revision),
+        )
+        .route(
+            "/api/v1/apps/{app_id}/source-sync/changes",
+            post(sync::submit),
+        )
+        .route(
+            "/api/v1/apps/{app_id}/source-sync/changes/{id}",
+            get(sync::status),
         )
         .route("/api/v1/apps/{app_id}/sources", get(sources).post(import))
         .route("/api/v1/apps/{app_id}/sources/bundle", get(bundle))
@@ -182,16 +196,18 @@ async fn sources(
     Path(app): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
     authorize(&rt, &identity, &app).await?;
-    let (head, deployed): (String, Option<String>) = sqlx::query_as(
-        "SELECT head_commit,deployed_commit FROM rootcx_system.source_projects WHERE app_id=$1",
+    let (head, deployed, external): (String, Option<String>,bool) = sqlx::query_as(
+        "SELECT head_commit,deployed_commit,EXISTS(SELECT 1 FROM rootcx_system.source_runs WHERE app_id=$1 AND commit_id=head_commit AND external_installation IS NOT NULL AND status='succeeded') FROM rootcx_system.source_projects WHERE app_id=$1",
     )
     .bind(&app)
     .fetch_optional(rt.pool())
     .await?
     .ok_or_else(|| ApiError::NotFound("application sources have not been imported".into()))?;
-    Ok(Json(
-        json!({"appId":app,"headCommit":head,"deployedCommit":deployed}),
-    ))
+    let mut result = json!({"appId":app,"headCommit":head,"deployedCommit":deployed});
+    if external {
+        result["changeKind"] = json!("external");
+    }
+    Ok(Json(result))
 }
 
 async fn bundle(
@@ -273,10 +289,13 @@ async fn start(
     .fetch_optional(&mut *tx)
     .await?;
     crate::governance::app_deletion::ensure_available(rt.pool(), &app).await?;
-    let existing = sqlx::query(&format!("SELECT {RUN_COLUMNS},requested_by FROM rootcx_system.source_runs WHERE app_id=$1 AND requested_by=$2 AND request_id=$3"))
+    let existing = sqlx::query(&format!("SELECT {RUN_COLUMNS},requested_by,external_installation FROM rootcx_system.source_runs WHERE app_id=$1 AND requested_by=$2 AND request_id=$3"))
         .bind(&app).bind(identity.user_id).bind(input.request_id).fetch_optional(&mut *tx).await?;
     if let Some(row) = existing {
-        if row.get::<String, _>("prompt") != input.prompt
+        if row
+            .get::<Option<Uuid>, _>("external_installation")
+            .is_some()
+            || row.get::<String, _>("prompt") != input.prompt
             || row.get::<String, _>("base_commit") != input.base_commit
                 && input.conversation_id.is_none()
             || input.conversation_id.is_some()
