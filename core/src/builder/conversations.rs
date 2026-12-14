@@ -70,6 +70,14 @@ pub(super) async fn claim(
     .bind(app)
     .fetch_one(&mut *tx)
     .await?;
+    // A queued conversation may follow a newer base. An exact revision must never be rebased.
+    let stale=sqlx::query("UPDATE rootcx_system.source_runs SET status='failed',error_code='STALE_BASE',updated_at=now()
+        WHERE id=$1 AND external_installation IS NOT NULL AND base_commit<>$2")
+        .bind(id).bind(&base).execute(&mut *tx).await?;
+    if stale.rows_affected() != 0 {
+        tx.commit().await?;
+        return Ok(None);
+    }
     sqlx::query("UPDATE rootcx_system.source_runs SET base_commit=$2,status='coding',phase='understanding',message='Je prépare votre demande.',updated_at=now() WHERE id=$1 AND status='queued'")
         .bind(id).bind(&base).execute(&mut *tx).await?;
     tx.commit().await?;

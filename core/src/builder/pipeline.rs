@@ -175,12 +175,24 @@ async fn request_build(
     prompt: &str,
     narration_prompt: &str,
     sources: &Files,
+    exact: bool,
 ) -> Result<Built, ApiError> {
+    let (path, body) = if exact {
+        (
+            "compile",
+            json!({"runId":id,"appId":app,"baseCommit":base,"files":sources}),
+        )
+    } else {
+        (
+            "build",
+            json!({"runId":id,"appId":app,"baseCommit":base,"prompt":prompt,"narrationPrompt":narration_prompt,"conversationId":conversation,"files":sources}),
+        )
+    };
     let mut response = client
-        .post(format!("{}/build", runner.url.trim_end_matches('/')))
+        .post(format!("{}/{path}", runner.url.trim_end_matches('/')))
         .bearer_auth(&runner.token)
         .header("accept", "application/x-ndjson")
-        .json(&json!({"runId":id,"appId":app,"baseCommit":base,"prompt":prompt,"narrationPrompt":narration_prompt,"conversationId":conversation,"files":sources}))
+        .json(&body)
         .send()
         .await
         .map_err(|e| ApiError::Unavailable(format!("builder transport: {e}")))?;
@@ -290,6 +302,46 @@ async fn request_build(
     Ok(built)
 }
 
+pub(super) async fn stage(
+    root: &std::path::Path,
+    id: Uuid,
+    base: &str,
+    sources: &Files,
+) -> Result<String, ApiError> {
+    let workspace = root.join(".git").join("builds").join(id.to_string());
+    tokio::fs::create_dir_all(workspace.parent().unwrap())
+        .await
+        .map_err(files::io)?;
+    files::git(
+        root,
+        &[
+            "worktree",
+            "add",
+            "--detach",
+            workspace.to_str().unwrap(),
+            base,
+        ],
+    )
+    .await?;
+    let result = async {
+        // Clear tracked files only; the Core-owned .git worktree link remains untouched.
+        files::git(
+            &workspace,
+            &["rm", "-r", "--force", "--ignore-unmatch", "--", "."],
+        )
+        .await?;
+        files::write(&workspace, sources).await?;
+        files::commit(&workspace, &format!("Application change {id}")).await
+    }
+    .await;
+    let _ = files::git(
+        root,
+        &["worktree", "remove", "--force", workspace.to_str().unwrap()],
+    )
+    .await;
+    result
+}
+
 async fn process(
     rt: &SharedRuntime,
     runner: Runner,
@@ -303,12 +355,22 @@ async fn process(
     let root = rt.data_dir().join("sources").join(app);
     let before = files::snapshot(&root, base).await?;
     let client = http_client(Duration::from_secs(1000))?;
-    let conversation: Option<Uuid> =
-        sqlx::query_scalar("SELECT conversation_id FROM rootcx_system.source_runs WHERE id=$1")
+    let (conversation,candidate): (Option<Uuid>,Option<String>) =
+        sqlx::query_as("SELECT conversation_id,CASE WHEN external_installation IS NOT NULL THEN commit_id END FROM rootcx_system.source_runs WHERE id=$1")
             .bind(id)
             .fetch_one(rt.pool())
             .await?;
-    let mut sources = before.clone();
+    let mut sources = match &candidate {
+        Some(commit) => {
+            super::sync::verify_publication(rt, id, app, base, commit).await?;
+            let snapshot=files::snapshot(&root, commit).await?;
+            if before.contains_key("backend/index.ts") && !snapshot.contains_key("backend/index.ts") {
+                return Err(ApiError::BadRequest("BUILD_FAILED: cannot silently remove a deployed backend".into()));
+            }
+            snapshot
+        }
+        None => before.clone(),
+    };
     let mut request = prompt.to_owned();
     let mut attempt = 0;
     let built = loop {
@@ -323,14 +385,20 @@ async fn process(
             &request,
             prompt,
             &sources,
+            candidate.is_some(),
         )
         .await?;
+        if candidate.is_some() && built.files != sources {
+            return Err(ApiError::BadRequest(
+                "BUILD_FAILED: compiler modified submitted sources".into(),
+            ));
+        }
         // Validate before staging or installing anything. Repair the rejected sources,
         // while keeping the published base and the user's conversation unchanged.
         files::decode(&built.files)?;
         match files::manifest(&built.files, app) {
             Ok(_) => break built,
-            Err(ApiError::BadRequest(diagnostic)) if attempt < 2 => {
+            Err(ApiError::BadRequest(diagnostic)) if candidate.is_none() && attempt < 2 => {
                 attempt += 1;
                 sqlx::query("UPDATE rootcx_system.source_runs SET phase='repairing',message=$2,updated_at=now() WHERE id=$1 AND status='coding'")
                     .bind(id).bind("J’ai repéré un point à ajuster. Je le corrige avant de continuer.").execute(rt.pool()).await?;
@@ -343,7 +411,7 @@ async fn process(
             Err(error) => return Err(error),
         }
     };
-    if before == built.files {
+    if candidate.is_none() && before == built.files {
         sqlx::query("UPDATE rootcx_system.source_runs SET status='succeeded',phase='answered',message=$2,updated_at=now() WHERE id=$1")
             .bind(id).bind(built.summary.chars().take(2000).collect::<String>()).execute(rt.pool()).await?;
         return Ok(());
@@ -352,34 +420,17 @@ async fn process(
         .decode(&built.frontend)
         .map_err(|_| ApiError::BadRequest("invalid frontend archive".into()))?;
     release::validate_archive(&frontend)?;
-    let workspace = root.join(".git").join("builds").join(id.to_string());
-    tokio::fs::create_dir_all(workspace.parent().unwrap())
-        .await
-        .map_err(files::io)?;
-    files::git(
-        &root,
-        &[
-            "worktree",
-            "add",
-            "--detach",
-            workspace.to_str().unwrap(),
-            base,
-        ],
-    )
-    .await?;
-    // Clear tracked files only; the Core-owned .git worktree link remains untouched.
-    files::git(
-        &workspace,
-        &["rm", "-r", "--force", "--ignore-unmatch", "--", "."],
-    )
-    .await?;
-    files::write(&workspace, &built.files).await?;
-    let commit = files::commit(&workspace, &format!("Application change {id}")).await?;
-    files::git(
-        &root,
-        &["update-ref", &format!("refs/changes/{id}"), &commit],
-    )
-    .await?;
+    let commit = if let Some(commit) = candidate {
+        commit
+    } else {
+        let commit = stage(&root, id, base, &built.files).await?;
+        files::git(
+            &root,
+            &["update-ref", &format!("refs/changes/{id}"), &commit],
+        )
+        .await?;
+        commit
+    };
     let prepared = root.join(".git").join("prepared").join(id.to_string());
     tokio::fs::create_dir_all(&prepared)
         .await
@@ -419,11 +470,6 @@ async fn process(
         &built.summary,
     )
     .await?;
-    let _ = files::git(
-        &root,
-        &["worktree", "remove", "--force", workspace.to_str().unwrap()],
-    )
-    .await;
     Ok(())
 }
 
@@ -440,6 +486,7 @@ async fn finish(
 ) -> Result<(), ApiError> {
     let root = rt.data_dir().join("sources").join(app);
     let manifest = files::manifest(sources, app)?;
+    super::sync::verify_publication(rt, id, app, base, commit).await?;
     release::publish(rt, app, user, &manifest, sources, frontend).await?;
     // Publication recovery may resume after the Git ref moved but before SQL committed.
     let current = String::from_utf8(files::git(&root, &["rev-parse", "main"]).await?).unwrap();

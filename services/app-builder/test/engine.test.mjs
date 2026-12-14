@@ -92,3 +92,25 @@ test('Core repair requests fit alongside the original prompt without removing th
   assert.deepEqual(prompts.map(prompt => prompt.length), [16001, 48000]);
   assert.deepEqual(narrationPrompts, ['Ajouter une date', 'Ajouter une date']);
 });
+
+test('exact revisions bypass coding and reject any source mutation', async t => {
+  let calls = 0;
+  const server = createBuilder({ token: 'a'.repeat(32), concurrency: 1 },
+    () => assert.fail('coding must not run'), async root => {
+      if (++calls === 2) await edit(root, 'file', 'changed');
+      return 'artifact';
+    });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => { server.closeAllConnections(); server.close(); });
+  const url = 'http://127.0.0.1:' + server.address().port + '/compile';
+  assert.equal((await fetch(url, { method: 'HEAD', headers: { authorization: 'Bearer ' + 'a'.repeat(32) } })).status, 204);
+  const files = { file: encoded('exact') };
+  const submit = () => fetch(url, { method: 'POST', headers: { authorization: 'Bearer ' + 'a'.repeat(32) },
+    body: JSON.stringify({ appId: 'example', files }) });
+  assert.equal((await fetch(url, { method: 'POST', body: '{}' })).status, 401);
+  const response = await submit();
+  assert.equal(response.status, 200);
+  assert.deepEqual((await response.json()).files, files);
+  assert.equal((await submit()).status, 422);
+  assert.equal(calls, 2);
+});

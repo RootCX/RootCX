@@ -36,6 +36,12 @@ pub async fn run(pool: &PgPool, schema: &str, app_dir: &Path) -> Result<Vec<Stri
             );
         }
     }
+    check_pending(pool, schema, files).await
+}
+
+pub(crate) async fn check_pending(
+    pool: &PgPool, schema: &str, mut files: Vec<String>,
+) -> Result<Vec<String>, String> {
     if files.is_empty() {
         return Ok(vec![]);
     }

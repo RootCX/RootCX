@@ -54,10 +54,16 @@ END $$;
 CREATE OR REPLACE TRIGGER source_run_activity BEFORE UPDATE ON rootcx_system.source_runs
     FOR EACH ROW EXECUTE FUNCTION rootcx_system.record_source_activity();
 
+ALTER TABLE rootcx_system.source_runs
+    ADD COLUMN IF NOT EXISTS external_installation UUID,
+    ADD COLUMN IF NOT EXISTS external_tree TEXT;
+CREATE INDEX IF NOT EXISTS source_external_commit ON rootcx_system.source_runs(app_id,commit_id)
+    WHERE external_installation IS NOT NULL;
+
 -- Recover the existing server-side exchanges as one conversation per person/app.
 INSERT INTO rootcx_system.source_conversations(id,app_id,user_id,title,created_at)
 SELECT md5(app_id || ':' || requested_by::text)::uuid,app_id,requested_by,'Conversation précédente',min(created_at)
-FROM rootcx_system.source_runs WHERE conversation_id IS NULL GROUP BY app_id,requested_by
+FROM rootcx_system.source_runs WHERE conversation_id IS NULL AND external_installation IS NULL GROUP BY app_id,requested_by
 ON CONFLICT(id) DO NOTHING;
 UPDATE rootcx_system.source_runs SET conversation_id=md5(app_id || ':' || requested_by::text)::uuid
-WHERE conversation_id IS NULL;
+WHERE conversation_id IS NULL AND external_installation IS NULL;
