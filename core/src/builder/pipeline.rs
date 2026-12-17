@@ -9,6 +9,10 @@ use serde_json::json;
 use std::time::Duration;
 use uuid::Uuid;
 
+pub(super) const FINISH_CANCELLATION: &str =
+    "UPDATE rootcx_system.source_runs SET status='interrupted',phase='cancelled',error_code='CANCELLED',
+     message='Request cancelled.',updated_at=now() WHERE id=$1 AND status='coding' AND phase='cancelling'";
+
 pub struct Runner {
     pub(super) url: String,
     pub(super) token: String,
@@ -114,10 +118,19 @@ pub async fn execute(
         Ok(Err(e)) => format!("{e:?}"),
         Err(_) => "application change timed out".into(),
     };
-    tracing::error!(run_id=%id, app_id=%app, error=%error, "application change failed");
     let (code, message) = failure(&error);
-    let _ = sqlx::query("UPDATE rootcx_system.source_runs SET status=CASE WHEN status='publishing' THEN 'needs_recovery' ELSE 'failed' END,error=$2,error_code=CASE WHEN status='publishing' THEN 'PUBLICATION_RECOVERY_REQUIRED' ELSE $4 END,message=CASE WHEN status='publishing' THEN 'Publication needs recovery before continuing.' ELSE $3 END,updated_at=now() WHERE id=$1 AND status<>'succeeded'")
-        .bind(id).bind(error).bind(message).bind(code).execute(rt.pool()).await;
+    let failed = sqlx::query("UPDATE rootcx_system.source_runs SET status=CASE WHEN status='publishing' THEN 'needs_recovery' ELSE 'failed' END,error=$2,error_code=CASE WHEN status='publishing' THEN 'PUBLICATION_RECOVERY_REQUIRED' ELSE $4 END,message=CASE WHEN status='publishing' THEN 'Publication needs recovery before continuing.' ELSE $3 END,updated_at=now() WHERE id=$1 AND status IN ('coding','publishing') AND phase<>'cancelling'")
+        .bind(id).bind(&error).bind(message).bind(code).execute(rt.pool()).await;
+    if matches!(failed, Ok(ref result) if result.rows_affected() == 0)
+        && sqlx::query(FINISH_CANCELLATION)
+            .bind(id)
+            .execute(rt.pool())
+            .await
+            .is_ok_and(|r| r.rows_affected() == 1)
+    {
+        return;
+    }
+    tracing::error!(run_id=%id, app_id=%app, error=%error, "application change failed");
 }
 
 pub(super) fn failure(error: &str) -> (&'static str, &'static str) {
@@ -162,6 +175,23 @@ async fn state(rt: &SharedRuntime, id: Uuid, status: &str, message: &str) -> Res
     .execute(rt.pool())
     .await?;
     Ok(())
+}
+
+// Observe the durable request across Core processes. Dropping request_build
+// closes its HTTP stream, which aborts the upstream session in the builder.
+async fn wait_for_stop(rt: &SharedRuntime, id: Uuid) -> Result<(), ApiError> {
+    loop {
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        let stopping: bool = sqlx::query_scalar(
+            "SELECT phase='cancelling' FROM rootcx_system.source_runs WHERE id=$1",
+        )
+        .bind(id)
+        .fetch_one(rt.pool())
+        .await?;
+        if stopping {
+            return Ok(());
+        }
+    }
 }
 
 async fn request_build(
@@ -256,7 +286,7 @@ async fn request_build(
                             let message = event["message"]
                                 .as_str()
                                 .filter(|s| !s.is_empty() && s.len() <= 1200);
-                            sqlx::query("UPDATE rootcx_system.source_runs SET phase=$2,message=COALESCE($3,message),updated_at=now() WHERE id=$1 AND status='coding'")
+                            sqlx::query("UPDATE rootcx_system.source_runs SET phase=$2,message=COALESCE($3,message),updated_at=now() WHERE id=$1 AND status='coding' AND phase<>'cancelling'")
                                 .bind(id).bind(event["phase"].as_str()).bind(message).execute(rt.pool()).await?;
                         }
                     }
@@ -351,7 +381,6 @@ async fn process(
     base: &str,
     prompt: &str,
 ) -> Result<(), ApiError> {
-    state(rt, id, "coding", "Je prépare votre demande.").await?;
     let root = rt.data_dir().join("sources").join(app);
     let before = files::snapshot(&root, base).await?;
     let client = http_client(Duration::from_secs(1000))?;
@@ -374,7 +403,7 @@ async fn process(
     let mut request = prompt.to_owned();
     let mut attempt = 0;
     let built = loop {
-        let built = request_build(
+        let build = request_build(
             rt,
             &client,
             &runner,
@@ -386,8 +415,14 @@ async fn process(
             prompt,
             &sources,
             candidate.is_some(),
-        )
-        .await?;
+        );
+        let built = tokio::select! {
+            result = build => result?,
+            result = wait_for_stop(rt, id), if conversation.is_some() && candidate.is_none() => {
+                result?;
+                return Err(ApiError::Conflict("change cancelled".into()));
+            }
+        };
         if candidate.is_some() && built.files != sources {
             return Err(ApiError::BadRequest(
                 "BUILD_FAILED: compiler modified submitted sources".into(),
@@ -400,7 +435,7 @@ async fn process(
             Ok(_) => break built,
             Err(ApiError::BadRequest(diagnostic)) if candidate.is_none() && attempt < 2 => {
                 attempt += 1;
-                sqlx::query("UPDATE rootcx_system.source_runs SET phase='repairing',message=$2,updated_at=now() WHERE id=$1 AND status='coding'")
+                sqlx::query("UPDATE rootcx_system.source_runs SET phase='repairing',message=$2,updated_at=now() WHERE id=$1 AND status='coding' AND phase<>'cancelling'")
                     .bind(id).bind("J’ai repéré un point à ajuster. Je le corrige avant de continuer.").execute(rt.pool()).await?;
                 request = format!(
                     "Core rejected the generated manifest before publication. Repair the current source files according to the RootCX documentation, preserving the original user request below. Do not deploy independently. Core validation diagnostic:\n{}\nOriginal user request:\n{prompt}",
@@ -411,10 +446,28 @@ async fn process(
             Err(error) => return Err(error),
         }
     };
-    if candidate.is_none() && before == built.files {
-        sqlx::query("UPDATE rootcx_system.source_runs SET status='succeeded',phase='answered',message=$2,updated_at=now() WHERE id=$1")
-            .bind(id).bind(built.summary.chars().take(2000).collect::<String>()).execute(rt.pool()).await?;
-        return Ok(());
+    // A response can race the stop request. Seal the row before writing any
+    // Git objects, backups or deployment artifacts, even on a no-change reply.
+    if candidate.is_none() {
+        let answered = before == built.files;
+        let sealed = sqlx::query(
+            "UPDATE rootcx_system.source_runs SET
+             status=CASE WHEN $2 THEN 'succeeded' ELSE 'coding' END,
+             phase=CASE WHEN $2 THEN 'answered' ELSE 'finalizing' END,
+             message=CASE WHEN $2 THEN $3 ELSE message END,updated_at=now()
+             WHERE id=$1 AND status='coding' AND phase<>'cancelling'",
+        )
+        .bind(id)
+        .bind(answered)
+        .bind(built.summary.chars().take(2000).collect::<String>())
+        .execute(rt.pool())
+        .await?;
+        if sealed.rows_affected() == 0 {
+            return Err(ApiError::Conflict("change cancelled".into()));
+        }
+        if answered {
+            return Ok(());
+        }
     }
     let frontend = STANDARD
         .decode(&built.frontend)

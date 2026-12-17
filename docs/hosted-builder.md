@@ -308,6 +308,28 @@ The dispatcher resumes unstarted requests after restart. Interrupted execution
 is reported, not silently replayed. A publication requiring recovery blocks that
 application. Requests without a conversation retain the previous conflict behavior.
 
+### Stopping a conversational change
+
+When a run advertises `canCancel: true`, its requester can send
+`POST /api/v1/apps/:app/changes/:id/cancel` with no body. This requires the
+same current install and deploy permissions as starting the change. A missing
+capability means the client should omit the control. External revisions and
+changes outside a conversation are excluded.
+
+The response is a run snapshot. A queued request becomes `interrupted` directly.
+An active request keeps its worker slot with `phase=cancelling` until Core
+drops the upstream build stream. Follow the run until `status=interrupted`
+and `errorCode=CANCELLED`. Retrying the stop is idempotent. Stopping one
+request leaves other queued requests intact. Work already performed can
+still incur usage.
+
+The same database row serializes stopping, answering and sealing a revision
+before staging. A stop that arrives after sealing receives HTTP 409. Refresh
+the run to see its actual state. When upgrading, let workers without this
+protocol finish existing generations before enabling cancellation for them.
+
+### Conversation progress
+
 Each conversation selects a persisted native OpenCode session. The independent
 narrator uses the dedicated narration gateway with at most 40 short calls per builder execution,
 4 seconds between calls and a 3-second deadline. Narration failure never blocks
