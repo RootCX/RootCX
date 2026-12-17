@@ -78,8 +78,8 @@ pub(super) async fn claim(
         tx.commit().await?;
         return Ok(None);
     }
-    sqlx::query("UPDATE rootcx_system.source_runs SET base_commit=$2,status='coding',phase='understanding',message='Je prépare votre demande.',updated_at=now() WHERE id=$1 AND status='queued'")
+    let claimed = sqlx::query("UPDATE rootcx_system.source_runs SET base_commit=$2,status='coding',phase='understanding',message='Je prépare votre demande.',updated_at=now() WHERE id=$1 AND status='queued'")
         .bind(id).bind(&base).execute(&mut *tx).await?;
     tx.commit().await?;
-    Ok(Some(base))
+    Ok((claimed.rows_affected() == 1).then_some(base))
 }

@@ -57,6 +57,7 @@ pub fn routes() -> Router<SharedRuntime> {
         .route("/api/v1/apps/{app_id}/changes", get(history).post(start))
         .route("/api/v1/apps/{app_id}/changes/{id}", get(run))
         .route("/api/v1/apps/{app_id}/changes/{id}/events", get(events))
+        .route("/api/v1/apps/{app_id}/changes/{id}/cancel", post(cancel))
         .route(
             "/api/v1/apps/{app_id}/changes/{id}/retry-publication",
             post(retry_publication),
@@ -254,13 +255,16 @@ struct Run {
     message: String,
     error_code: Option<String>,
     phase: String,
+    can_cancel: bool,
     conversation_id: Option<Uuid>,
     prompt: String,
     activity: Value,
     created_at: chrono::DateTime<chrono::Utc>,
     updated_at: chrono::DateTime<chrono::Utc>,
 }
-const RUN_COLUMNS: &str = "id,app_id,base_commit,status,commit_id,message,error_code,phase,conversation_id,prompt,activity,created_at,updated_at";
+const RUN_COLUMNS: &str = "id,app_id,base_commit,status,commit_id,message,error_code,phase,conversation_id,prompt,activity,created_at,updated_at,
+    (conversation_id IS NOT NULL AND external_installation IS NULL AND commit_id IS NULL
+    AND status IN ('queued','coding') AND phase NOT IN ('cancelling','finalizing')) AS can_cancel";
 
 async fn start(
     identity: Identity,
@@ -367,6 +371,47 @@ async fn run(
     ))
 }
 
+async fn cancel(
+    identity: Identity,
+    State(rt): State<SharedRuntime>,
+    Path((app, id)): Path<(String, Uuid)>,
+) -> Result<Json<Run>, ApiError> {
+    authorize(&rt, &identity, &app).await?;
+    let mut tx = rt.pool().begin().await?;
+    // The row lock orders cancellation against admission and the final publication gate.
+    let row: Run = sqlx::query_as(&format!(
+        "SELECT {RUN_COLUMNS} FROM rootcx_system.source_runs
+         WHERE app_id=$1 AND id=$2 AND requested_by=$3 AND conversation_id IS NOT NULL
+         AND external_installation IS NULL FOR UPDATE"
+    ))
+    .bind(app)
+    .bind(id)
+    .bind(identity.user_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(|| ApiError::NotFound("change not found".into()))?;
+    if row.phase == "cancelling" || row.error_code.as_deref() == Some("CANCELLED") {
+        return Ok(Json(row));
+    }
+    if !row.can_cancel {
+        return Err(ApiError::Conflict("change can no longer be stopped".into()));
+    }
+    // A running change retains its admission slot until the worker drops the builder connection.
+    let row = sqlx::query_as(&format!(
+        "UPDATE rootcx_system.source_runs SET
+         status=CASE WHEN status='queued' THEN 'interrupted' ELSE status END,
+         phase=CASE WHEN status='queued' THEN 'cancelled' ELSE 'cancelling' END,
+         error_code=CASE WHEN status='queued' THEN 'CANCELLED' END,
+         message=CASE WHEN status='queued' THEN 'Request cancelled.' ELSE 'Stopping request.' END,
+         updated_at=now() WHERE id=$1 RETURNING {RUN_COLUMNS}"
+    ))
+    .bind(id)
+    .fetch_one(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(Json(row))
+}
+
 async fn events(
     identity: Identity,
     State(rt): State<SharedRuntime>,
@@ -459,7 +504,11 @@ async fn recover_once(rt: &SharedRuntime) -> Result<(), ApiError> {
                 .fetch_one(&mut *tx)
                 .await?;
         if free {
-            sqlx::query("UPDATE rootcx_system.source_runs SET status=CASE WHEN status='publishing' THEN 'needs_recovery' ELSE 'interrupted' END,message='La modification a été interrompue. Elle n’est pas confirmée comme appliquée.',updated_at=now() WHERE id=$1 AND status IN ('queued','coding','publishing')")
+            sqlx::query(pipeline::FINISH_CANCELLATION)
+                .bind(id)
+                .execute(&mut *tx)
+                .await?;
+            sqlx::query("UPDATE rootcx_system.source_runs SET status=CASE WHEN status='publishing' THEN 'needs_recovery' ELSE 'interrupted' END,message='La modification a été interrompue. Elle n’est pas confirmée comme appliquée.',updated_at=now() WHERE id=$1 AND status IN ('queued','coding','publishing') AND phase<>'cancelling'")
                 .bind(id).execute(&mut *tx).await?;
         }
         tx.commit().await?;

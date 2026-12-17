@@ -22,6 +22,14 @@ fn source_to_git_to_schema_to_published_frontend() {
         let runner=tokio::spawn(async move {
             axum::serve(tokio::net::TcpListener::from_std(listener).unwrap(),Router::new().route("/build",post(|Json(mut input):Json<Value>|async move {
                 tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                if input["prompt"] == "Slow generation" {
+                    let stream = futures::stream::unfold(false, |sent| async move {
+                        if sent { return std::future::pending().await; }
+                        let line = format!("{}\n", json!({"type":"progress","phase":"editing"}));
+                        Some((Ok::<_, std::convert::Infallible>(line), true))
+                    });
+                    return ([("content-type", "application/x-ndjson")], axum::body::Body::from_stream(stream)).into_response();
+                }
                 if input["prompt"] == "Invalid build fixture" {
                     input["files"]["src/App.tsx"] = json!(STANDARD.encode("invalid build"));
                     return Json(json!({"files":input["files"],"frontend":"broken","summary":"Should never publish"})).into_response();
@@ -197,6 +205,83 @@ fn source_to_git_to_schema_to_published_frontend() {
         }
         let (_, private_list) = rt.request_as(reqwest::Method::GET, "/api/v1/apps/builder_test/conversations", &other, None).await;
         assert_eq!(private_list, json!([]));
+        assert_eq!(completed_first["canCancel"], false);
+        assert_eq!(rt.post_json(&format!("/api/v1/apps/builder_test/changes/{}/cancel", first["id"].as_str().unwrap()), &json!({})).await.0, 409);
+        check_cancellation(&rt, &other).await;
         runner.abort();rt.shutdown().await;
     });
+}
+
+async fn check_cancellation(rt: &TestRuntime, other_admin: &str) {
+    let path = "/api/v1/apps/builder_test";
+    let (_, before) = rt.get_json(&format!("{path}/sources")).await;
+    let request = |prompt: &str| {
+        json!({
+            "requestId": uuid::Uuid::new_v4(),
+            "conversationId": uuid::Uuid::new_v4(),
+            "baseCommit": before["headCommit"],
+            "prompt": prompt,
+        })
+    };
+    let changes = format!("{path}/changes");
+    let (status, active) = rt.post_json(&changes, &request("Slow generation")).await;
+    assert_eq!(status, 200);
+    let running = format!("{changes}/{}", active["id"].as_str().unwrap());
+    wait_for_phase(rt, &running, "editing").await;
+    let pending = request("Skip this request");
+    let (_, queued) = rt.post_json(&changes, &pending).await;
+    assert_eq!(queued["status"], "queued");
+    assert_eq!(queued["canCancel"], true);
+    let remove = format!("{changes}/{}/cancel", queued["id"].as_str().unwrap());
+    let cancel = format!("{running}/cancel");
+    assert_eq!(rt.post_unauthed(&cancel, &json!({})).await.0, 401);
+    assert_eq!(
+        rt.request_as(reqwest::Method::POST, &cancel, other_admin, None)
+            .await
+            .0,
+        404
+    );
+    for _ in 0..2 {
+        let (status, removed) = rt.post_json(&remove, &json!({})).await;
+        assert_eq!(status, 200);
+        assert_eq!(removed["status"], "interrupted");
+        assert_eq!(removed["errorCode"], "CANCELLED");
+        assert_eq!(removed["canCancel"], false);
+    }
+    let (_, replay) = rt.post_json(&changes, &pending).await;
+    assert_eq!(replay["status"], "interrupted");
+    assert_eq!(rt.get_json(&running).await.1["canCancel"], true);
+    let (status, stopping) = rt.post_json(&cancel, &json!({})).await;
+    assert_eq!(status, 200);
+    assert_eq!(stopping["phase"], "cancelling");
+    assert_eq!(stopping["canCancel"], false);
+    let stopped = wait_for_phase(rt, &running, "cancelled").await;
+    assert_eq!(stopped["status"], "interrupted");
+    assert_eq!(stopped["errorCode"], "CANCELLED");
+    assert!(stopped["commitId"].is_null());
+    assert_eq!(rt.post_json(&cancel, &json!({})).await.0, 200);
+    let (_, after) = rt.get_json(&format!("{path}/sources")).await;
+    assert_eq!(before["headCommit"], after["headCommit"]);
+    assert_eq!(before["deployedCommit"], after["deployedCommit"]);
+    let (_, next) = rt.post_json(&changes, &request("Bonjour")).await;
+    wait_for_phase(
+        rt,
+        &format!("{changes}/{}", next["id"].as_str().unwrap()),
+        "answered",
+    )
+    .await;
+}
+
+async fn wait_for_phase(rt: &TestRuntime, path: &str, phase: &str) -> Value {
+    tokio::time::timeout(std::time::Duration::from_secs(8), async {
+        loop {
+            let (_, row) = rt.get_json(path).await;
+            if row["phase"] == phase {
+                return row;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap()
 }
